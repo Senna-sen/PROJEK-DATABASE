@@ -31,12 +31,54 @@ pool.query('SELECT current_database()')
 // Membungkus query supaya error dikirim sebagai JSON
 app.use(express.json());
 
+const session = require('express-session');
+const bcrypt = require('bcryptjs');
+const fs = require('fs');
+
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'ganti-rahasia-ini',
+  resave: false,
+  saveUninitialized: false,
+  cookie: { httpOnly: true, maxAge: 1000 * 60 * 60 * 8 }, // login berlaku 8 jam
+}));
+
+// ===== HAK AKSES: siapa boleh memanggil API apa =====
+// Alamat yang tidak ada di tabel ini otomatis ditolak.
+const SEMUA = ['Owner', 'Gudang', 'Kasir'];
+const aturan = [
+  // [metode, pola alamat, peran yang diizinkan]
+  ['GET',    /^\/(stok|kategori|supplier|produk)$/, SEMUA],
+  ['GET',    /^\/(metode|pelanggan)$/,              ['Owner', 'Kasir']],
+  ['GET',    /^\/master\/\w+$/,                     ['Owner']],
+  ['POST',   /^\/master\/\w+$/,                     ['Owner']],
+  ['PUT',    /^\/master\/\w+\/\d+$/,                ['Owner']],
+  ['DELETE', /^\/master\/\w+\/\d+$/,                ['Owner']],
+  ['POST',   /^\/produk$/,                          ['Owner']],
+  ['PUT',    /^\/produk\/\d+$/,                     ['Owner']],
+  ['DELETE', /^\/produk\/\d+$/,                     ['Owner']],
+  ['POST',   /^\/batch$/,                           ['Owner']],
+  ['GET',    /^\/transaksi(\/\d+)?$/,               ['Owner', 'Kasir']],
+  ['POST',   /^\/transaksi$/,                       ['Kasir']],
+  ['DELETE', /^\/transaksi\/\d+$/,                  ['Owner']],
+];
+
+app.use('/api', (req, res, next) => {
+  if (['/login', '/logout', '/saya'].includes(req.path)) return next();
+  const user = req.session.user;
+  if (!user) return res.status(401).json({ error: 'Silakan login dulu.' });
+  const cocok = aturan.find(([metode, pola]) => metode === req.method && pola.test(req.path));
+  if (!cocok || !cocok[2].includes(user.peran)) {
+    return res.status(403).json({ error: `Akses ditolak untuk peran ${user.peran}.` });
+  }
+  next();
+});
+
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 
 const pesan = (err) =>
   err.status ? err.message
   : err.code === '23503' ? 'Data ini masih dipakai di tabel lain (stok atau transaksi), jadi tidak bisa dihapus.'
-  : err.code === '23505' ? 'Barcode sudah dipakai produk lain.'
+  : err.code === '23505' ? 'Data yang sama sudah ada (nilai unik seperti barcode atau nama tidak boleh kembar).'
   : err.code === '23502' ? 'Ada kolom wajib yang masih kosong.'
   : err.message;
 
@@ -48,9 +90,56 @@ const api = (handler) => async (req, res) => {
   }
 };
 
-// Halaman utama
+// ===== LOGIN dan HALAMAN PER PERAN =====
+const tujuan = { Owner: '/owner', Gudang: '/gudang', Kasir: '/kasir' };
+
+// Pakai owner.html / gudang.html / kasir.html kalau sudah ada.
+// Sementara belum dibuat, dipakai index.html sebagai pengganti.
+const halaman = (nama) => {
+  const f = path.join(__dirname, nama + '.html');
+  return fs.existsSync(f) ? f : path.join(__dirname, 'index.html');
+};
+
 app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
+  res.redirect(req.session.user ? tujuan[req.session.user.peran] : '/login');
+});
+
+app.get('/login', (req, res) => {
+  if (req.session.user) return res.redirect(tujuan[req.session.user.peran]);
+  res.sendFile(path.join(__dirname, 'login.html'));
+});
+
+// Tiap peran hanya boleh membuka halamannya sendiri
+for (const [peran, url] of Object.entries(tujuan)) {
+  app.get(url, (req, res) => {
+    const u = req.session.user;
+    if (!u) return res.redirect('/login');
+    if (u.peran !== peran) return res.redirect(tujuan[u.peran]);
+    res.sendFile(halaman(peran.toLowerCase()));
+  });
+}
+
+app.post('/api/login', api(async (req) => {
+  const { username, password } = req.body;
+  const r = await pool.query(
+    `SELECT u.id, u.username, u.nama_lengkap, u.password_hash, p.nama_peran
+     FROM pengguna u JOIN peran p ON p.id = u.id_peran
+     WHERE u.username = $1`, [username || '']);
+  const u = r.rows[0];
+  const cocok = u && await bcrypt.compare(password || '', u.password_hash);
+  if (!cocok) throw httpErr(401, 'Username atau password salah.');
+  req.session.user = { id: u.id, username: u.username, nama: u.nama_lengkap, peran: u.nama_peran };
+  return { peran: u.nama_peran, tujuan: tujuan[u.nama_peran] };
+}));
+
+app.post('/api/logout', (req, res) => {
+  req.session.destroy(() => res.json({ ok: true }));
+});
+
+// Siapa yang sedang login (dipakai halaman untuk menampilkan nama)
+app.get('/api/saya', (req, res) => {
+  if (!req.session.user) return res.status(401).json({ error: 'Belum login.' });
+  res.json(req.session.user);
 });
 
 // Data stok per produk (dari view v_stok)
@@ -60,18 +149,30 @@ app.get('/api/stok', api(async () => {
 }));
 
 // Daftar transaksi
-app.get('/api/transaksi', api(async () => {
+app.get('/api/transaksi', api(async (req) => {
+  const u = req.session.user;
   const r = await pool.query(`
     SELECT t.id, t.tanggal, t.total, t.bayar,
            (SELECT COUNT(*) FROM detail_transaksi d WHERE d.id_transaksi = t.id) AS jumlah_item
     FROM transaksi t
-    ORDER BY t.id DESC`);
+    WHERE ($1::int IS NULL OR t.id_pengguna = $1)
+    ORDER BY t.id DESC`, [u.peran === 'Kasir' ? u.id : null]);
   return r.rows;
 }));
 
 // Detail satu transaksi (isi struk)
 app.get('/api/transaksi/:id', api(async (req) => {
-  const head = await pool.query('SELECT * FROM transaksi WHERE id = $1', [req.params.id]);
+  const head = await pool.query(`
+    SELECT t.*, m.nama_metode, pl.nama AS nama_pelanggan, u.nama_lengkap AS nama_kasir
+    FROM transaksi t
+    LEFT JOIN metode_pembayaran m ON m.id = t.id_metode
+    LEFT JOIN pelanggan pl ON pl.id = t.id_pelanggan
+    LEFT JOIN pengguna u ON u.id = t.id_pengguna
+    WHERE t.id = $1`, [req.params.id]);
+  const me = req.session.user;
+  if (head.rows[0] && me.peran === 'Kasir' && head.rows[0].id_pengguna !== me.id) {
+    throw httpErr(403, 'Struk ini bukan milik Anda.');
+  }
   const items = await pool.query(`
     SELECT p.nama, d.jumlah, d.harga_satuan, d.jumlah * d.harga_satuan AS subtotal
     FROM detail_transaksi d
@@ -139,13 +240,16 @@ app.post('/api/batch', api(async (req) => {
 // CREATE transaksi (kasir). Stok diambil dari batch yang paling dekat kadaluarsa,
 // batch yang sudah kadaluarsa dilewati. Semua langkah dalam satu transaksi database.
 app.post('/api/transaksi', api(async (req) => {
-  const { items, bayar } = req.body;
+  const { items, bayar, id_metode, id_pelanggan } = req.body;
+  if (!id_metode) throw httpErr(400, 'Pilih metode pembayaran.');
   if (!Array.isArray(items) || !items.length) throw httpErr(400, 'Keranjang masih kosong.');
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const id = (await client.query('INSERT INTO transaksi (total, bayar) VALUES (0, 0) RETURNING id')).rows[0].id;
+    const id = (await client.query(
+      'INSERT INTO transaksi (total, bayar, id_pengguna, id_metode, id_pelanggan) VALUES (0, 0, $1, $2, $3) RETURNING id',
+      [req.session.user.id, id_metode, id_pelanggan || null])).rows[0].id;
     let total = 0;
 
     for (const it of items) {
@@ -190,6 +294,79 @@ app.delete('/api/transaksi/:id', api(async (req) => {
   await pool.query('DELETE FROM transaksi WHERE id = $1', [req.params.id]);
   return { ok: true };
 }));
+
+app.get('/api/metode', api(async () => (await pool.query('SELECT * FROM metode_pembayaran ORDER BY id')).rows));
+app.get('/api/pelanggan', api(async () => (await pool.query('SELECT * FROM pelanggan ORDER BY nama')).rows));
+
+// ===== CRUD MASTER DATA (Owner) =====
+// Satu kode untuk 5 tabel sederhana. Nama tabel dan kolom hanya dari daftar ini,
+// jadi aman dari penyisipan SQL lewat alamat.
+const master = {
+  kategori:  { tabel: 'kategori',          kolom: ['nama_kategori'] },
+  supplier:  { tabel: 'supplier',          kolom: ['nama', 'kontak', 'alamat'] },
+  metode:    { tabel: 'metode_pembayaran', kolom: ['nama_metode'] },
+  pelanggan: { tabel: 'pelanggan',         kolom: ['nama', 'no_hp'] },
+  peran:     { tabel: 'peran',             kolom: ['nama_peran'] },
+};
+const PERAN_BAWAAN = ['Owner', 'Gudang', 'Kasir'];
+
+const ambilConfig = (req) => {
+  const c = master[req.params.nama];
+  if (!c) throw httpErr(404, 'Tabel tidak dikenal.');
+  return c;
+};
+const nilaiForm = (c, body) => {
+  const v = c.kolom.map(k => String(body[k] ?? '').trim() || null);
+  if (!v[0]) throw httpErr(400, `Kolom ${c.kolom[0]} wajib diisi.`);
+  return v;
+};
+// Peran bawaan dikunci supaya Owner tidak mengunci dirinya sendiri
+const jagaPeranBawaan = async (req) => {
+  if (req.params.nama !== 'peran') return;
+  const r = await pool.query('SELECT nama_peran FROM peran WHERE id = $1', [req.params.id]);
+  if (r.rows[0] && PERAN_BAWAAN.includes(r.rows[0].nama_peran)) {
+    throw httpErr(400, 'Peran bawaan sistem (Owner, Gudang, Kasir) tidak boleh diubah atau dihapus.');
+  }
+};
+
+app.get('/api/master/:nama', api(async (req) => {
+  const c = ambilConfig(req);
+  return (await pool.query(`SELECT * FROM ${c.tabel} ORDER BY id`)).rows;
+}));
+
+app.post('/api/master/:nama', api(async (req) => {
+  const c = ambilConfig(req);
+  const tanda = c.kolom.map((_, i) => `$${i + 1}`).join(', ');
+  const r = await pool.query(
+    `INSERT INTO ${c.tabel} (${c.kolom.join(', ')}) VALUES (${tanda}) RETURNING *`, nilaiForm(c, req.body));
+  return r.rows[0];
+}));
+
+app.put('/api/master/:nama/:id', api(async (req) => {
+  const c = ambilConfig(req);
+  await jagaPeranBawaan(req);
+  const set = c.kolom.map((k, i) => `${k} = $${i + 1}`).join(', ');
+  const r = await pool.query(
+    `UPDATE ${c.tabel} SET ${set} WHERE id = $${c.kolom.length + 1} RETURNING *`,
+    [...nilaiForm(c, req.body), req.params.id]);
+  if (!r.rows[0]) throw httpErr(404, 'Data tidak ditemukan.');
+  return r.rows[0];
+}));
+
+app.delete('/api/master/:nama/:id', api(async (req) => {
+  const c = ambilConfig(req);
+  await jagaPeranBawaan(req);
+  await pool.query(`DELETE FROM ${c.tabel} WHERE id = $1`, [req.params.id]);
+  return { ok: true };
+}));
+
+// Halaman lama (produk, barang masuk, transaksi), sementara sampai Fase 2 selesai
+app.get('/owner/lama', (req, res) => {
+  const u = req.session.user;
+  if (!u) return res.redirect('/login');
+  if (u.peran !== 'Owner') return res.redirect(tujuan[u.peran]);
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
 
 app.listen(3000, () => {
   console.log('Server jalan di http://localhost:3000');

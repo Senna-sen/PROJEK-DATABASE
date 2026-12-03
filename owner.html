@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owner | Sistem Stok Minimarket</title>
+<style>
+  :root { --bg: #f4f6fb; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --brand: #1d4ed8; --bad: #b91c1c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { background: var(--brand); color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  header h1 { margin: 0; font-size: 1.25rem; }
+  header small { opacity: .85; }
+  main { max-width: 1050px; margin: 0 auto; padding: 20px; }
+  section { background: var(--card); border-radius: 12px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 18px; }
+  h2 { margin: 0; font-size: 1.1rem; }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 8px; flex-wrap: wrap; }
+  #tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { background: #f9fafb; color: var(--muted); }
+  td button { padding: 4px 10px; margin-right: 4px; }
+  input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: .95rem; }
+  label { display: block; margin: 10px 0 4px; font-size: .85rem; color: var(--muted); }
+  button { background: var(--brand); color: #fff; border: 0; padding: 8px 15px; border-radius: 8px; cursor: pointer; font-size: .9rem; }
+  button:hover { filter: brightness(1.1); }
+  button.ghost { background: #e5e7eb; color: var(--text); }
+  button.danger { background: var(--bad); }
+  a.link { color: var(--brand); font-size: .9rem; }
+  .empty { text-align: center; color: var(--muted); padding: 22px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; padding: 16px; }
+  .modal.open { display: flex; }
+  .box { background: #fff; padding: 22px; border-radius: 10px; width: 100%; max-width: 400px; }
+  .box h3 { margin-top: 0; }
+  .btns { display: flex; gap: 8px; margin-top: 16px; }
+  .note { font-size: .85rem; color: var(--muted); margin-top: 12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div><h1>Dashboard Owner</h1><small id="nama">memuat...</small></div>
+  <button class="ghost" onclick="keluar()">Keluar</button>
+</header>
+
+<main>
+  <section>
+    <div class="head">
+      <h2>Master Data</h2>
+      <a class="link" href="/owner/lama">Produk, stok, dan transaksi (halaman lama)</a>
+    </div>
+    <div id="tabs"></div>
+
+    <div class="head">
+      <h2 id="judul"></h2>
+      <button onclick="bukaForm()">+ Tambah</button>
+    </div>
+    <div class="scroll">
+      <table><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+    </div>
+    <div class="note" id="catatan"></div>
+  </section>
+</main>
+
+<div class="modal" id="modal"><div class="box" id="box"></div></div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  // Satu konfigurasi untuk 5 tabel: [nama kolom di database, label di layar]
+  const TAB = {
+    kategori:  { judul: 'Kategori',   kolom: [['nama_kategori', 'Nama kategori']] },
+    supplier:  { judul: 'Supplier',   kolom: [['nama', 'Nama'], ['kontak', 'Kontak'], ['alamat', 'Alamat']] },
+    metode:    { judul: 'Metode Bayar', kolom: [['nama_metode', 'Nama metode']] },
+    pelanggan: { judul: 'Pelanggan',  kolom: [['nama', 'Nama'], ['no_hp', 'No. HP']] },
+    peran:     { judul: 'Peran',      kolom: [['nama_peran', 'Nama peran']],
+                 catatan: 'Peran bawaan (Owner, Gudang, Kasir) dikunci agar akses sistem tidak rusak. Tambahkan peran baru untuk mencoba ubah dan hapus.' },
+  };
+  let tab = 'kategori', data = [];
+
+  async function api(url, method = 'GET', body) {
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 401) { location.href = '/login'; throw new Error('Silakan login dulu.'); }
+    const teks = await r.text();
+    let j;
+    try { j = JSON.parse(teks); } catch { throw new Error('Server tidak merespons dengan benar. Jalankan ulang server.js terbaru.'); }
+    if (!r.ok) throw new Error(j.error || 'Terjadi kesalahan');
+    return j;
+  }
+
+  function gambarTab() {
+    $('tabs').innerHTML = Object.entries(TAB).map(([k, t]) =>
+      `<button class="${k === tab ? '' : 'ghost'}" onclick="pilih('${k}')">${t.judul}</button>`).join('');
+  }
+  async function pilih(k) { tab = k; gambarTab(); await muat(); }
+
+  async function muat() {
+    const t = TAB[tab];
+    $('judul').textContent = t.judul;
+    $('catatan').textContent = t.catatan || '';
+    try {
+      data = await api('/api/master/' + tab);
+      $('thead').innerHTML = '<tr><th>ID</th>' + t.kolom.map(c => `<th>${c[1]}</th>`).join('') + '<th>Aksi</th></tr>';
+      $('tbody').innerHTML = data.length ? data.map(r => `
+        <tr><td>${r.id}</td>${t.kolom.map(c => `<td>${esc(r[c[0]])}</td>`).join('')}
+        <td><button class="ghost" onclick="bukaForm(${r.id})">Ubah</button><button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
+        : `<tr><td colspan="${t.kolom.length + 2}" class="empty">Belum ada data.</td></tr>`;
+    } catch (e) {
+      $('tbody').innerHTML = `<tr><td colspan="9" class="empty">${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  function bukaForm(id) {
+    const t = TAB[tab], r = data.find(x => x.id === id) || {};
+    $('box').innerHTML = `<h3>${id ? 'Ubah' : 'Tambah'} ${t.judul}</h3>` +
+      t.kolom.map(c => `<label>${c[1]}</label><input id="f_${c[0]}" value="${esc(r[c[0]])}">`).join('') +
+      `<div class="btns"><button onclick="simpan(${id || 0})">Simpan</button><button class="ghost" onclick="tutup()">Batal</button></div>`;
+    $('modal').classList.add('open');
+  }
+  async function simpan(id) {
+    const body = {};
+    TAB[tab].kolom.forEach(c => body[c[0]] = $('f_' + c[0]).value);
+    try { await api('/api/master/' + tab + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body); tutup(); await muat(); }
+    catch (e) { alert(e.message); }
+  }
+  async function hapus(id) {
+    if (!confirm('Hapus data ini?')) return;
+    try { await api('/api/master/' + tab + '/' + id, 'DELETE'); await muat(); } catch (e) { alert(e.message); }
+  }
+  const tutup = () => $('modal').classList.remove('open');
+  $('modal').addEventListener('click', e => { if (e.target.id === 'modal') tutup(); });
+
+  async function keluar() {
+    await fetch('/api/logout', { method: 'POST' });
+    location.href = '/login';
+  }
+
+  (async () => {
+    try { const me = await api('/api/saya'); $('nama').textContent = `Masuk sebagai ${me.nama} (${me.peran})`; } catch {}
+    gambarTab();
+    muat();
+  })();
+</script>
+</body>
+</html>

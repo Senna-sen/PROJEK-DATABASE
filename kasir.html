@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kasir | Sistem Stok Minimarket</title>
+<style>
+  :root { --bg: #f4f6fb; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --brand: #1d4ed8; --ok: #15803d; --bad: #b91c1c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { background: var(--brand); color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  header h1 { margin: 0; font-size: 1.25rem; }
+  header small { opacity: .85; }
+  main { max-width: 1150px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
+  .grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 20px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  section { background: var(--card); border-radius: 12px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { margin: 0 0 12px; font-size: 1.05rem; }
+  input, select { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: .95rem; background: #fff; color: var(--text); }
+  label { display: block; margin: 10px 0 4px; font-size: .85rem; color: var(--muted); }
+  .scroll { overflow: auto; max-height: 420px; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { background: #f9fafb; color: var(--muted); position: sticky; top: 0; }
+  .num { text-align: right; }
+  button { background: var(--brand); color: #fff; border: 0; padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: .9rem; }
+  button:hover { filter: brightness(1.1); }
+  button.ghost { background: #e5e7eb; color: var(--text); }
+  button.big { width: 100%; padding: 12px; font-size: 1rem; margin-top: 14px; background: var(--ok); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .qty { display: inline-flex; align-items: center; gap: 6px; }
+  .qty button { padding: 2px 9px; }
+  .empty { text-align: center; color: var(--muted); padding: 18px; }
+  .total { display: flex; justify-content: space-between; font-size: 1.2rem; font-weight: 700; margin-top: 12px; }
+  .kembali { display: flex; justify-content: space-between; margin-top: 8px; color: var(--muted); }
+  .row2 { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
+
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; padding: 16px; }
+  .modal.open { display: flex; }
+  .struk { background: #fff; width: 100%; max-width: 360px; max-height: 90vh; overflow: auto; padding: 22px; border-radius: 10px; font-family: "Courier New", monospace; font-size: .88rem; }
+  .struk h3 { text-align: center; margin: 0; }
+  .struk .c { text-align: center; color: var(--muted); margin-bottom: 8px; }
+  .struk hr { border: 0; border-top: 1px dashed #999; margin: 10px 0; }
+  .struk .r { display: flex; justify-content: space-between; gap: 8px; }
+  .struk .item { margin-bottom: 6px; }
+  .struk .aksi { display: flex; gap: 8px; margin-top: 14px; }
+  .struk .aksi button { flex: 1; }
+  @media print {
+    header, main { display: none !important; }
+    .modal { position: static; background: #fff; display: flex !important; padding: 0; }
+    .struk { max-width: 100%; max-height: none; }
+    .aksi { display: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div><h1>Dashboard Kasir</h1><small id="nama">memuat...</small></div>
+  <button class="ghost" onclick="keluar()">Keluar</button>
+</header>
+
+<main>
+  <div class="grid">
+    <section>
+      <h2>Pilih Barang</h2>
+      <input id="cari" type="search" placeholder="Cari nama barang atau barcode...">
+      <div class="scroll" style="margin-top:10px">
+        <table>
+          <thead><tr><th>Barang</th><th class="num">Harga</th><th class="num">Sisa</th><th></th></tr></thead>
+          <tbody id="tbProduk"><tr><td colspan="4" class="empty">Memuat...</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>Keranjang</h2>
+      <table>
+        <thead><tr><th>Barang</th><th>Qty</th><th class="num">Subtotal</th></tr></thead>
+        <tbody id="keranjang"></tbody>
+      </table>
+      <div class="total"><span>Total</span><span id="total">Rp 0</span></div>
+
+      <label for="metode">Metode pembayaran</label>
+      <select id="metode"></select>
+      <label for="pelanggan">Pelanggan (opsional)</label>
+      <select id="pelanggan"></select>
+      <label for="bayar">Uang bayar</label>
+      <div class="row2">
+        <input id="bayar" type="number" min="0" placeholder="0">
+        <button class="ghost" onclick="uangPas()">Uang pas</button>
+      </div>
+      <div class="kembali"><span>Kembalian</span><span id="kembali">-</span></div>
+      <button class="big" id="btnBayar" onclick="prosesBayar()" disabled>Bayar dan cetak struk</button>
+    </section>
+  </div>
+
+  <section>
+    <h2>Riwayat Transaksi Saya</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>No</th><th>Waktu</th><th class="num">Item</th><th class="num">Total</th><th></th></tr></thead>
+        <tbody id="tbRiwayat"><tr><td colspan="5" class="empty">Memuat...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div class="modal" id="modal"><div class="struk" id="struk"></div></div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const rp = n => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(n));
+  const waktu = d => new Date(d).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  let stok = [], keranjang = [];
+
+  async function api(url, method = 'GET', body) {
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 401) { location.href = '/login'; throw new Error('Silakan login dulu.'); }
+    const teks = await r.text();
+    let j;
+    try { j = JSON.parse(teks); } catch { throw new Error('Server tidak merespons dengan benar. Jalankan ulang server.js terbaru.'); }
+    if (!r.ok) throw new Error(j.error || 'Terjadi kesalahan');
+    return j;
+  }
+
+  const layak = id => Number(stok.find(s => s.id === id)?.stok_layak_jual || 0);
+  const diKeranjang = id => keranjang.find(k => k.id === id)?.qty || 0;
+  const total = () => keranjang.reduce((a, k) => a + k.harga * k.qty, 0);
+  const tunai = () => $('metode').selectedOptions[0]?.text === 'Tunai';
+
+  async function muatData() {
+    stok = await api('/api/stok');
+    gambarProduk();
+    const riwayat = await api('/api/transaksi');
+    $('tbRiwayat').innerHTML = riwayat.length ? riwayat.slice(0, 10).map(t => `
+      <tr><td>#${t.id}</td><td>${waktu(t.tanggal)}</td><td class="num">${t.jumlah_item}</td>
+      <td class="num">${rp(t.total)}</td><td><button class="ghost" onclick="lihatStruk(${t.id})">Lihat struk</button></td></tr>`).join('')
+      : '<tr><td colspan="5" class="empty">Belum ada transaksi.</td></tr>';
+  }
+
+  function gambarProduk() {
+    const q = $('cari').value.toLowerCase();
+    const daftar = stok.filter(s => Number(s.stok_layak_jual) > 0 && (!q || s.nama.toLowerCase().includes(q) || s.kode_barcode.includes(q)));
+    $('tbProduk').innerHTML = daftar.length ? daftar.map(s => {
+      const sisa = Number(s.stok_layak_jual) - diKeranjang(s.id);
+      return `<tr><td><b>${esc(s.nama)}</b><br><small>${esc(s.nama_kategori)}</small></td>
+        <td class="num">${rp(s.harga_jual)}</td><td class="num">${sisa}</td>
+        <td><button onclick="tambah(${s.id})" ${sisa <= 0 ? 'disabled' : ''}>+ Tambah</button></td></tr>`;
+    }).join('') : '<tr><td colspan="4" class="empty">Tidak ada barang yang cocok.</td></tr>';
+  }
+
+  function tambah(id) {
+    const s = stok.find(x => x.id === id);
+    if (diKeranjang(id) >= layak(id)) return alert('Stok yang layak jual tidak cukup.');
+    const ada = keranjang.find(k => k.id === id);
+    if (ada) ada.qty++; else keranjang.push({ id, nama: s.nama, harga: Number(s.harga_jual), qty: 1 });
+    gambarKeranjang();
+  }
+  function ubah(id, d) {
+    const k = keranjang.find(x => x.id === id);
+    if (d > 0 && k.qty >= layak(id)) return alert('Stok yang layak jual tidak cukup.');
+    k.qty += d;
+    if (k.qty <= 0) keranjang = keranjang.filter(x => x.id !== id);
+    gambarKeranjang();
+  }
+
+  function gambarKeranjang() {
+    $('keranjang').innerHTML = keranjang.length ? keranjang.map(k => `
+      <tr><td>${esc(k.nama)}</td>
+      <td><span class="qty"><button class="ghost" onclick="ubah(${k.id},-1)">-</button>${k.qty}<button class="ghost" onclick="ubah(${k.id},1)">+</button></span></td>
+      <td class="num">${rp(k.harga * k.qty)}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="empty">Keranjang kosong</td></tr>';
+    $('total').textContent = rp(total());
+    hitungKembali();
+    gambarProduk();
+  }
+
+  function hitungKembali() {
+    if (!tunai()) $('bayar').value = total() || '';
+    $('bayar').disabled = !tunai();
+    const bayar = Number($('bayar').value) || 0;
+    const cukup = keranjang.length > 0 && bayar >= total();
+    $('kembali').textContent = cukup ? rp(bayar - total()) : '-';
+    $('btnBayar').disabled = !cukup;
+  }
+  function uangPas() { $('bayar').value = total() || ''; hitungKembali(); }
+
+  async function prosesBayar() {
+    $('btnBayar').disabled = true;
+    try {
+      const r = await api('/api/transaksi', 'POST', {
+        items: keranjang.map(k => ({ id_produk: k.id, jumlah: k.qty })),
+        bayar: Number($('bayar').value),
+        id_metode: $('metode').value,
+        id_pelanggan: $('pelanggan').value || null,
+      });
+      keranjang = []; $('bayar').value = '';
+      await muatData(); gambarKeranjang();
+      lihatStruk(r.id);
+    } catch (e) { alert(e.message); hitungKembali(); }
+  }
+
+  async function lihatStruk(id) {
+    try {
+      const { transaksi: t, items } = await api('/api/transaksi/' + id);
+      $('struk').innerHTML = `
+        <h3>MINIMARKET LAB</h3>
+        <div class="c">Struk #${t.id}<br>${waktu(t.tanggal)}<br>Kasir: ${esc(t.nama_kasir || '-')}<br>Pelanggan: ${esc(t.nama_pelanggan || 'Umum')}</div><hr>
+        ${items.map(i => `<div class="item">${esc(i.nama)}<div class="r"><span>${i.jumlah} x ${rp(i.harga_satuan)}</span><span>${rp(i.subtotal)}</span></div></div>`).join('')}
+        <hr>
+        <div class="r"><b>Total</b><b>${rp(t.total)}</b></div>
+        <div class="r"><span>Bayar (${esc(t.nama_metode || '-')})</span><span>${rp(t.bayar)}</span></div>
+        <div class="r"><span>Kembali</span><span>${rp(t.bayar - t.total)}</span></div><hr>
+        <div class="c">Terima kasih sudah berbelanja</div>
+        <div class="aksi"><button onclick="window.print()">Cetak</button><button class="ghost" onclick="tutup()">Tutup</button></div>`;
+      $('modal').classList.add('open');
+    } catch (e) { alert(e.message); }
+  }
+  const tutup = () => $('modal').classList.remove('open');
+  $('modal').addEventListener('click', e => { if (e.target.id === 'modal') tutup(); });
+
+  async function keluar() {
+    await fetch('/api/logout', { method: 'POST' });
+    location.href = '/login';
+  }
+
+  async function mulai() {
+    try {
+      const [me, metode, pelanggan] = await Promise.all([api('/api/saya'), api('/api/metode'), api('/api/pelanggan')]);
+      $('nama').textContent = `Masuk sebagai ${me.nama} (${me.peran})`;
+      $('metode').innerHTML = metode.map(m => `<option value="${m.id}">${esc(m.nama_metode)}</option>`).join('');
+      $('pelanggan').innerHTML = '<option value="">Umum (tanpa data pelanggan)</option>' + pelanggan.map(p => `<option value="${p.id}">${esc(p.nama)}</option>`).join('');
+      await muatData();
+      gambarKeranjang();
+    } catch (e) {
+      $('tbProduk').innerHTML = `<tr><td colspan="4" class="empty">${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  $('cari').addEventListener('input', gambarProduk);
+  $('bayar').addEventListener('input', hitungKembali);
+  $('metode').addEventListener('change', hitungKembali);
+  mulai();
+</script>
+</body>
+</html>

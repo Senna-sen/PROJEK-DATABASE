@@ -88,6 +88,7 @@
 <header>
   <h1>Sistem Stok Minimarket</h1>
   <p>Pantau stok, tanggal kadaluarsa, dan transaksi penjualan</p>
+  <button class="ghost" onclick="keluar()" style="margin-top:10px">Keluar</button>
 </header>
 
 <main>
@@ -275,6 +276,11 @@
   }
   function tutupStruk() { $('modal').classList.remove('open'); }
   $('modal').addEventListener('click', e => { if (e.target.id === 'modal') tutupStruk(); });
+
+  async function keluar() {
+    await fetch('/api/logout', { method: 'POST' });
+    location.href = '/login';
+  }
 
   // ================= CRUD =================
   let produk = [], keranjang = [];

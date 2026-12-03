@@ -1,8 +1,3 @@
--- =====================================================
--- Penambahan 6 tabel baru (total jadi 12 tabel)
--- Aman dijalankan ulang: tidak menghapus data yang sudah ada.
--- Jalankan di Query Tool database "PROJEK DB LAB".
--- =====================================================
 
 -- ---------- 1. Hak akses dan akun ----------
 CREATE TABLE IF NOT EXISTS peran (

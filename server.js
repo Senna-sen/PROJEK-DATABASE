@@ -57,6 +57,9 @@ const aturan = [
   ['PUT',    /^\/produk\/\d+$/,                     ['Owner']],
   ['DELETE', /^\/produk\/\d+$/,                     ['Owner']],
   ['POST',   /^\/batch$/,                           ['Owner']],
+  ['GET',    /^\/batch$/,                           ['Owner', 'Gudang']],
+  ['PUT',    /^\/batch\/\d+$/,                      ['Owner']],
+  ['DELETE', /^\/batch\/\d+$/,                      ['Owner']],
   ['GET',    /^\/transaksi(\/\d+)?$/,               ['Owner', 'Kasir']],
   ['POST',   /^\/transaksi$/,                       ['Kasir']],
   ['DELETE', /^\/transaksi\/\d+$/,                  ['Owner']],
@@ -297,6 +300,44 @@ app.delete('/api/transaksi/:id', api(async (req) => {
 
 app.get('/api/metode', api(async () => (await pool.query('SELECT * FROM metode_pembayaran ORDER BY id')).rows));
 app.get('/api/pelanggan', api(async () => (await pool.query('SELECT * FROM pelanggan ORDER BY nama')).rows));
+
+// ===== BATCH STOK: daftar, ubah, hapus (tambah sudah ada di atas) =====
+// Tanggal dikirim sebagai teks YYYY-MM-DD supaya tidak bergeser karena zona waktu.
+app.get('/api/batch', api(async () => (await pool.query(`
+  SELECT b.id, b.id_produk, b.id_supplier, b.jumlah_masuk,
+         to_char(b.tanggal_masuk, 'YYYY-MM-DD') AS tanggal_masuk,
+         to_char(b.tanggal_kadaluarsa, 'YYYY-MM-DD') AS tanggal_kadaluarsa,
+         v.terjual, v.sisa
+  FROM batch_stok b JOIN v_batch v ON v.id_batch = b.id
+  ORDER BY b.id DESC`)).rows));
+
+app.put('/api/batch/:id', api(async (req) => {
+  const b = req.body;
+  const jumlah = Number(b.jumlah_masuk);
+  if (!(jumlah > 0) || !b.tanggal_kadaluarsa) throw httpErr(400, 'Jumlah dan tanggal kadaluarsa wajib diisi.');
+
+  const cek = (await pool.query(
+    'SELECT b.jumlah_masuk, v.sisa FROM batch_stok b JOIN v_batch v ON v.id_batch = b.id WHERE b.id = $1',
+    [req.params.id])).rows[0];
+  if (!cek) throw httpErr(404, 'Batch tidak ditemukan.');
+
+  // Jumlah masuk tidak boleh lebih kecil dari yang sudah terjual atau dibuang
+  const terpakai = Number(cek.jumlah_masuk) - Number(cek.sisa);
+  if (jumlah < terpakai) throw httpErr(400, `Jumlah masuk tidak boleh kurang dari ${terpakai} (sudah terjual atau dibuang).`);
+
+  const r = await pool.query(
+    `UPDATE batch_stok SET id_supplier = $1, jumlah_masuk = $2,
+            tanggal_masuk = COALESCE($3::date, tanggal_masuk), tanggal_kadaluarsa = $4
+     WHERE id = $5 RETURNING id`,
+    [b.id_supplier || null, jumlah, b.tanggal_masuk || null, b.tanggal_kadaluarsa, req.params.id]);
+  return r.rows[0];
+}));
+
+// Batch yang sudah punya penjualan atau pembuangan ditolak oleh foreign key
+app.delete('/api/batch/:id', api(async (req) => {
+  await pool.query('DELETE FROM batch_stok WHERE id = $1', [req.params.id]);
+  return { ok: true };
+}));
 
 // ===== CRUD MASTER DATA (Owner) =====
 // Satu kode untuk 5 tabel sederhana. Nama tabel dan kolom hanya dari daftar ini,

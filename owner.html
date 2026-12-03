@@ -5,36 +5,37 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Owner | Sistem Stok Minimarket</title>
 <style>
-  :root { --bg: #f4f6fb; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --brand: #1d4ed8; --bad: #b91c1c; }
+  :root { --bg: #f4f6fb; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --brand: #1d4ed8; --bad: #b91c1c; --badbg: #fee2e2; }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
   header { background: var(--brand); color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
   header h1 { margin: 0; font-size: 1.25rem; }
   header small { opacity: .85; }
-  main { max-width: 1050px; margin: 0 auto; padding: 20px; }
-  section { background: var(--card); border-radius: 12px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 18px; }
+  main { max-width: 1150px; margin: 0 auto; padding: 20px; }
+  section { background: var(--card); border-radius: 12px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   h2 { margin: 0; font-size: 1.1rem; }
   .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 8px; flex-wrap: wrap; }
-  #tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  #tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: .92rem; }
-  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { background: #f9fafb; color: var(--muted); }
   td button { padding: 4px 10px; margin-right: 4px; }
-  input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: .95rem; }
+  input, select { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: .95rem; background: #fff; color: var(--text); }
+  input:disabled, select:disabled { background: #f3f4f6; color: var(--muted); }
   label { display: block; margin: 10px 0 4px; font-size: .85rem; color: var(--muted); }
   button { background: var(--brand); color: #fff; border: 0; padding: 8px 15px; border-radius: 8px; cursor: pointer; font-size: .9rem; }
   button:hover { filter: brightness(1.1); }
   button.ghost { background: #e5e7eb; color: var(--text); }
   button.danger { background: var(--bad); }
-  a.link { color: var(--brand); font-size: .9rem; }
+  .badge { background: var(--badbg); color: var(--bad); padding: 2px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600; margin-left: 6px; }
   .empty { text-align: center; color: var(--muted); padding: 22px; }
+  .note { font-size: .85rem; color: var(--muted); margin-top: 12px; }
   .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; padding: 16px; }
   .modal.open { display: flex; }
-  .box { background: #fff; padding: 22px; border-radius: 10px; width: 100%; max-width: 400px; }
+  .box { background: #fff; padding: 22px; border-radius: 10px; width: 100%; max-width: 420px; max-height: 90vh; overflow: auto; }
   .box h3 { margin-top: 0; }
   .btns { display: flex; gap: 8px; margin-top: 16px; }
-  .note { font-size: .85rem; color: var(--muted); margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -46,19 +47,12 @@
 
 <main>
   <section>
-    <div class="head">
-      <h2>Master Data</h2>
-      <a class="link" href="/owner/lama">Produk, stok, dan transaksi (halaman lama)</a>
-    </div>
     <div id="tabs"></div>
-
     <div class="head">
       <h2 id="judul"></h2>
       <button onclick="bukaForm()">+ Tambah</button>
     </div>
-    <div class="scroll">
-      <table><thead id="thead"></thead><tbody id="tbody"></tbody></table>
-    </div>
+    <div class="scroll"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
     <div class="note" id="catatan"></div>
   </section>
 </main>
@@ -68,17 +62,32 @@
 <script>
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const rp = n => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(n));
+  const fmtTgl = s => s ? String(s).split('-').reverse().join('/') : '-';
+  const hariIni = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
 
-  // Satu konfigurasi untuk 5 tabel: [nama kolom di database, label di layar]
+  // Kolom: [nama kolom, label, tipe, sumber]. Tipe: text, number, uang, date, select, baca (hanya tampil)
+  const LBL = { kategori: 'nama_kategori', supplier: 'nama', produk: 'nama' };
+  const master = (k, judul, kolom, catatan) => ({ judul, api: '/api/master/' + k, kolom, catatan });
   const TAB = {
-    kategori:  { judul: 'Kategori',   kolom: [['nama_kategori', 'Nama kategori']] },
-    supplier:  { judul: 'Supplier',   kolom: [['nama', 'Nama'], ['kontak', 'Kontak'], ['alamat', 'Alamat']] },
-    metode:    { judul: 'Metode Bayar', kolom: [['nama_metode', 'Nama metode']] },
-    pelanggan: { judul: 'Pelanggan',  kolom: [['nama', 'Nama'], ['no_hp', 'No. HP']] },
-    peran:     { judul: 'Peran',      kolom: [['nama_peran', 'Nama peran']],
-                 catatan: 'Peran bawaan (Owner, Gudang, Kasir) dikunci agar akses sistem tidak rusak. Tambahkan peran baru untuk mencoba ubah dan hapus.' },
+    produk: { judul: 'Produk', api: '/api/produk', kolom: [
+      ['kode_barcode', 'Barcode', 'text'], ['nama', 'Nama', 'text'], ['id_kategori', 'Kategori', 'select', 'kategori'],
+      ['satuan', 'Satuan', 'text'], ['harga_beli', 'Harga beli', 'uang'], ['harga_jual', 'Harga jual', 'uang'],
+      ['stok_minimum', 'Stok min.', 'number']],
+      catatan: 'Produk yang sudah punya batch stok tidak bisa dihapus.' },
+    batch: { judul: 'Batch Stok', api: '/api/batch', kunci: ['id_produk'], kolom: [
+      ['id_produk', 'Produk', 'select', 'produk'], ['id_supplier', 'Supplier', 'select', 'supplier'],
+      ['jumlah_masuk', 'Jumlah masuk', 'number'], ['terjual', 'Terjual', 'baca'], ['sisa', 'Sisa', 'baca'],
+      ['tanggal_masuk', 'Tanggal masuk', 'date'], ['tanggal_kadaluarsa', 'Kadaluarsa', 'date']],
+      catatan: 'Tombol + Tambah di sini sama dengan barang masuk. Jumlah masuk tidak boleh lebih kecil dari yang sudah terjual atau dibuang, dan batch yang sudah terjual tidak bisa dihapus.' },
+    kategori:  master('kategori', 'Kategori', [['nama_kategori', 'Nama kategori', 'text']]),
+    supplier:  master('supplier', 'Supplier', [['nama', 'Nama', 'text'], ['kontak', 'Kontak', 'text'], ['alamat', 'Alamat', 'text']]),
+    metode:    master('metode', 'Metode Bayar', [['nama_metode', 'Nama metode', 'text']]),
+    pelanggan: master('pelanggan', 'Pelanggan', [['nama', 'Nama', 'text'], ['no_hp', 'No. HP', 'text']]),
+    peran:     master('peran', 'Peran', [['nama_peran', 'Nama peran', 'text']],
+      'Peran bawaan (Owner, Gudang, Kasir) dikunci agar akses sistem tidak rusak. Tambahkan peran baru untuk mencoba ubah dan hapus.'),
   };
-  let tab = 'kategori', data = [];
+  let tab = 'produk', data = [], lists = {};
 
   async function api(url, method = 'GET', body) {
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -88,6 +97,24 @@
     try { j = JSON.parse(teks); } catch { throw new Error('Server tidak merespons dengan benar. Jalankan ulang server.js terbaru.'); }
     if (!r.ok) throw new Error(j.error || 'Terjadi kesalahan');
     return j;
+  }
+
+  async function muatLists() {
+    const [kategori, supplier, produk] = await Promise.all([api('/api/kategori'), api('/api/supplier'), api('/api/produk')]);
+    lists = { kategori, supplier, produk };
+  }
+
+  const namaDari = (src, id) => esc(lists[src]?.find(x => x.id === Number(id))?.[LBL[src]] ?? '-');
+
+  function sel(c, r) {
+    const [k, , tipe, src] = c, v = r[k];
+    if (tipe === 'select') return namaDari(src, v);
+    if (tipe === 'uang') return rp(v);
+    if (tipe === 'date') {
+      const lewat = k === 'tanggal_kadaluarsa' && v < hariIni && Number(r.sisa) > 0;
+      return fmtTgl(v) + (lewat ? '<span class="badge">kadaluarsa</span>' : '');
+    }
+    return esc(v);
   }
 
   function gambarTab() {
@@ -101,33 +128,47 @@
     $('judul').textContent = t.judul;
     $('catatan').textContent = t.catatan || '';
     try {
-      data = await api('/api/master/' + tab);
+      data = await api(t.api);
       $('thead').innerHTML = '<tr><th>ID</th>' + t.kolom.map(c => `<th>${c[1]}</th>`).join('') + '<th>Aksi</th></tr>';
       $('tbody').innerHTML = data.length ? data.map(r => `
-        <tr><td>${r.id}</td>${t.kolom.map(c => `<td>${esc(r[c[0]])}</td>`).join('')}
+        <tr><td>${r.id}</td>${t.kolom.map(c => `<td>${sel(c, r)}</td>`).join('')}
         <td><button class="ghost" onclick="bukaForm(${r.id})">Ubah</button><button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
         : `<tr><td colspan="${t.kolom.length + 2}" class="empty">Belum ada data.</td></tr>`;
     } catch (e) {
-      $('tbody').innerHTML = `<tr><td colspan="9" class="empty">${esc(e.message)}</td></tr>`;
+      $('tbody').innerHTML = `<tr><td colspan="12" class="empty">${esc(e.message)}</td></tr>`;
     }
   }
 
   function bukaForm(id) {
     const t = TAB[tab], r = data.find(x => x.id === id) || {};
-    $('box').innerHTML = `<h3>${id ? 'Ubah' : 'Tambah'} ${t.judul}</h3>` +
-      t.kolom.map(c => `<label>${c[1]}</label><input id="f_${c[0]}" value="${esc(r[c[0]])}">`).join('') +
-      `<div class="btns"><button onclick="simpan(${id || 0})">Simpan</button><button class="ghost" onclick="tutup()">Batal</button></div>`;
+    const isi = t.kolom.filter(c => c[2] !== 'baca').map(([k, l, tipe, src]) => {
+      const v = r[k] ?? '';
+      const mati = id && (t.kunci || []).includes(k) ? 'disabled' : '';
+      if (tipe === 'select') {
+        const opsi = '<option value="">-</option>' + lists[src].map(o =>
+          `<option value="${o.id}" ${String(o.id) === String(v) ? 'selected' : ''}>${esc(o[LBL[src]])}</option>`).join('');
+        return `<label>${l}</label><select id="f_${k}" ${mati}>${opsi}</select>`;
+      }
+      const jenis = tipe === 'uang' || tipe === 'number' ? 'number' : tipe === 'date' ? 'date' : 'text';
+      const nilai = tipe === 'uang' && v !== '' ? Number(v) : v;
+      return `<label>${l}</label><input id="f_${k}" type="${jenis}" value="${esc(nilai)}" ${mati}>`;
+    }).join('');
+    $('box').innerHTML = `<h3>${id ? 'Ubah' : 'Tambah'} ${t.judul}</h3>${isi}
+      <div class="btns"><button onclick="simpan(${id || 0})">Simpan</button><button class="ghost" onclick="tutup()">Batal</button></div>`;
     $('modal').classList.add('open');
   }
+
   async function simpan(id) {
-    const body = {};
-    TAB[tab].kolom.forEach(c => body[c[0]] = $('f_' + c[0]).value);
-    try { await api('/api/master/' + tab + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body); tutup(); await muat(); }
-    catch (e) { alert(e.message); }
+    const t = TAB[tab], body = {};
+    t.kolom.filter(c => c[2] !== 'baca').forEach(c => { const el = $('f_' + c[0]); if (!el.disabled) body[c[0]] = el.value; });
+    try {
+      await api(t.api + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body);
+      tutup(); await muatLists(); await muat();
+    } catch (e) { alert(e.message); }
   }
   async function hapus(id) {
     if (!confirm('Hapus data ini?')) return;
-    try { await api('/api/master/' + tab + '/' + id, 'DELETE'); await muat(); } catch (e) { alert(e.message); }
+    try { await api(TAB[tab].api + '/' + id, 'DELETE'); await muatLists(); await muat(); } catch (e) { alert(e.message); }
   }
   const tutup = () => $('modal').classList.remove('open');
   $('modal').addEventListener('click', e => { if (e.target.id === 'modal') tutup(); });
@@ -139,6 +180,7 @@
 
   (async () => {
     try { const me = await api('/api/saya'); $('nama').textContent = `Masuk sebagai ${me.nama} (${me.peran})`; } catch {}
+    try { await muatLists(); } catch (e) { alert(e.message); }
     gambarTab();
     muat();
   })();

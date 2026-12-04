@@ -60,6 +60,11 @@ const aturan = [
   ['GET',    /^\/batch$/,                           ['Owner', 'Gudang']],
   ['PUT',    /^\/batch\/\d+$/,                      ['Owner']],
   ['DELETE', /^\/batch\/\d+$/,                      ['Owner']],
+  ['GET',    /^\/pembuangan$/,                      ['Owner', 'Gudang']],
+  ['POST',   /^\/pembuangan$/,                      ['Gudang']],
+  ['POST',   /^\/pembuangan\/buang-kadaluarsa$/,    ['Gudang']],
+  ['PUT',    /^\/pembuangan\/\d+$/,                 ['Gudang']],
+  ['DELETE', /^\/pembuangan\/\d+$/,                 ['Gudang']],
   ['GET',    /^\/transaksi(\/\d+)?$/,               ['Owner', 'Kasir']],
   ['POST',   /^\/transaksi$/,                       ['Kasir']],
   ['DELETE', /^\/transaksi\/\d+$/,                  ['Owner']],
@@ -337,6 +342,76 @@ app.put('/api/batch/:id', api(async (req) => {
 app.delete('/api/batch/:id', api(async (req) => {
   await pool.query('DELETE FROM batch_stok WHERE id = $1', [req.params.id]);
   return { ok: true };
+}));
+
+// ===== PEMBUANGAN BARANG (Gudang) =====
+// Stok sisa otomatis berkurang karena view v_batch ikut menghitung tabel ini.
+const ALASAN = ['Kadaluarsa', 'Rusak', 'Retur supplier'];
+
+const cekPembuangan = (b) => {
+  if (!(Number(b.jumlah) > 0)) throw httpErr(400, 'Jumlah harus lebih dari 0.');
+  if (!ALASAN.includes(b.alasan)) throw httpErr(400, 'Pilih alasan pembuangan.');
+};
+
+app.get('/api/pembuangan', api(async () => (await pool.query(`
+  SELECT d.id, d.id_batch, d.jumlah, d.alasan, to_char(d.tanggal, 'YYYY-MM-DD') AS tanggal,
+         p.nama AS produk, u.nama_lengkap AS pencatat, d.jumlah * p.harga_beli AS nilai
+  FROM pembuangan_barang d
+  JOIN batch_stok b ON b.id = d.id_batch
+  JOIN produk p ON p.id = b.id_produk
+  LEFT JOIN pengguna u ON u.id = d.id_pengguna
+  ORDER BY d.id DESC`)).rows));
+
+app.post('/api/pembuangan', api(async (req) => {
+  const b = req.body;
+  cekPembuangan(b);
+  const batch = (await pool.query('SELECT sisa FROM v_batch WHERE id_batch = $1', [b.id_batch])).rows[0];
+  if (!batch) throw httpErr(404, 'Batch tidak ditemukan.');
+  if (Number(b.jumlah) > Number(batch.sisa)) throw httpErr(400, `Jumlah melebihi sisa batch (${batch.sisa}).`);
+  const r = await pool.query(
+    `INSERT INTO pembuangan_barang (id_batch, jumlah, alasan, tanggal, id_pengguna)
+     VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5) RETURNING id`,
+    [b.id_batch, b.jumlah, b.alasan, b.tanggal || null, req.session.user.id]);
+  return r.rows[0];
+}));
+
+app.put('/api/pembuangan/:id', api(async (req) => {
+  const b = req.body;
+  cekPembuangan(b);
+  const cek = (await pool.query(
+    `SELECT d.jumlah AS lama, v.sisa
+     FROM pembuangan_barang d JOIN v_batch v ON v.id_batch = d.id_batch WHERE d.id = $1`,
+    [req.params.id])).rows[0];
+  if (!cek) throw httpErr(404, 'Catatan tidak ditemukan.');
+  const boleh = Number(cek.sisa) + Number(cek.lama);
+  if (Number(b.jumlah) > boleh) throw httpErr(400, `Jumlah melebihi sisa batch (${boleh}).`);
+  const r = await pool.query(
+    `UPDATE pembuangan_barang SET jumlah = $1, alasan = $2, tanggal = COALESCE($3::date, tanggal)
+     WHERE id = $4 RETURNING id`,
+    [b.jumlah, b.alasan, b.tanggal || null, req.params.id]);
+  return r.rows[0];
+}));
+
+app.delete('/api/pembuangan/:id', api(async (req) => {
+  await pool.query('DELETE FROM pembuangan_barang WHERE id = $1', [req.params.id]);
+  return { ok: true };
+}));
+
+// Fitur tambahan: satu klik membuang semua stok kadaluarsa yang masih tersisa
+app.post('/api/pembuangan/buang-kadaluarsa', api(async (req) => {
+  const r = await pool.query(
+    `WITH baru AS (
+       INSERT INTO pembuangan_barang (id_batch, jumlah, alasan, id_pengguna)
+       SELECT v.id_batch, v.sisa, 'Kadaluarsa', $1
+       FROM v_batch v WHERE v.tanggal_kadaluarsa < CURRENT_DATE AND v.sisa > 0
+       RETURNING id_batch, jumlah
+     )
+     SELECT COUNT(*) AS batch, COALESCE(SUM(baru.jumlah), 0) AS unit,
+            COALESCE(SUM(baru.jumlah * p.harga_beli), 0) AS nilai
+     FROM baru
+     JOIN batch_stok b ON b.id = baru.id_batch
+     JOIN produk p ON p.id = b.id_produk`, [req.session.user.id]);
+  return r.rows[0];
 }));
 
 // ===== CRUD MASTER DATA (Owner) =====

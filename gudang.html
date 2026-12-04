@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gudang | Sistem Stok Minimarket</title>
+<style>
+  :root { --bg: #f4f6fb; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --brand: #1d4ed8;
+          --ok: #15803d; --okbg: #dcfce7; --warn: #b45309; --warnbg: #fef3c7; --soon: #c2410c; --soonbg: #ffedd5; --bad: #b91c1c; --badbg: #fee2e2; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { background: var(--brand); color: #fff; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  header h1 { margin: 0; font-size: 1.25rem; }
+  header small { opacity: .85; }
+  main { max-width: 1150px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border-radius: 12px; padding: 16px; border-left: 5px solid var(--brand); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .card small { color: var(--muted); }
+  .card b { display: block; font-size: 1.7rem; margin-top: 4px; }
+  .card.warn { border-color: var(--warn); } .card.soon { border-color: var(--soon); } .card.bad { border-color: var(--bad); }
+  section { background: var(--card); border-radius: 12px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { margin: 0; font-size: 1.1rem; }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 8px; flex-wrap: wrap; }
+  .tools { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+  .tools input { flex: 1; min-width: 200px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { background: #f9fafb; color: var(--muted); }
+  .num { text-align: right; }
+  input, select { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: .95rem; background: #fff; color: var(--text); }
+  input:disabled, select:disabled { background: #f3f4f6; color: var(--muted); }
+  label { display: block; margin: 10px 0 4px; font-size: .85rem; color: var(--muted); }
+  button { background: var(--brand); color: #fff; border: 0; padding: 8px 15px; border-radius: 8px; cursor: pointer; font-size: .9rem; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.ghost { background: #e5e7eb; color: var(--text); }
+  button.danger { background: var(--bad); }
+  td button { padding: 4px 10px; margin-right: 4px; }
+  .badge { padding: 3px 10px; border-radius: 999px; font-size: .78rem; font-weight: 600; }
+  .AMAN { background: var(--okbg); color: var(--ok); } .MENIPIS { background: var(--warnbg); color: var(--warn); }
+  .HAMPIR { background: var(--soonbg); color: var(--soon); } .KADALUARSA { background: var(--badbg); color: var(--bad); }
+  .empty { text-align: center; color: var(--muted); padding: 20px; }
+  .note { font-size: .88rem; color: var(--muted); margin-bottom: 10px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; padding: 16px; }
+  .modal.open { display: flex; }
+  .box { background: #fff; padding: 22px; border-radius: 10px; width: 100%; max-width: 440px; max-height: 90vh; overflow: auto; }
+  .box h3 { margin-top: 0; }
+  .btns { display: flex; gap: 8px; margin-top: 16px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div><h1>Dashboard Gudang</h1><small id="nama">memuat...</small></div>
+  <button class="ghost" onclick="keluar()">Keluar</button>
+</header>
+
+<main>
+  <div class="cards">
+    <div class="card"><small>Total Produk</small><b id="cTotal">-</b></div>
+    <div class="card warn"><small>Stok Menipis</small><b id="cMenipis">-</b></div>
+    <div class="card soon"><small>Hampir Kadaluarsa</small><b id="cHampir">-</b></div>
+    <div class="card bad"><small>Ada yang Kadaluarsa</small><b id="cKadaluarsa">-</b></div>
+  </div>
+
+  <section>
+    <div class="head">
+      <h2>Perlu Perhatian (kadaluarsa dan 7 hari ke depan)</h2>
+      <button class="danger" id="btnSemua" onclick="buangSemua()" disabled>Buang semua stok kadaluarsa</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Produk</th><th>Batch</th><th class="num">Sisa</th><th>Kadaluarsa</th><th>Keterangan</th><th>Aksi</th></tr></thead>
+        <tbody id="tbPerhatian"><tr><td colspan="6" class="empty">Memuat...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="head"><h2>Pantauan Stok</h2></div>
+    <div class="tools">
+      <input id="cari" type="search" placeholder="Cari nama atau barcode...">
+      <select id="fStatus" style="max-width:240px">
+        <option value="">Semua status</option><option>AMAN</option><option>STOK MENIPIS</option>
+        <option>HAMPIR KADALUARSA</option><option>ADA YANG KADALUARSA</option>
+      </select>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Barcode</th><th>Nama</th><th>Kategori</th><th class="num">Masuk</th><th class="num">Terjual</th><th class="num">Sisa</th><th class="num">Kadaluarsa (qty)</th><th>Kadaluarsa terdekat</th><th>Status</th></tr></thead>
+        <tbody id="tbStok"><tr><td colspan="9" class="empty">Memuat...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Catatan Barang Dibuang</h2>
+      <button onclick="bukaForm()">+ Catat pembuangan</button>
+    </div>
+    <div class="note" id="totalBuang"></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Tanggal</th><th>Produk</th><th>Batch</th><th class="num">Jumlah</th><th>Alasan</th><th class="num">Nilai kerugian</th><th>Dicatat oleh</th><th>Aksi</th></tr></thead>
+        <tbody id="tbBuang"><tr><td colspan="8" class="empty">Memuat...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div class="modal" id="modal"><div class="box" id="box"></div></div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const rp = n => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(n));
+  const lokal = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const hariIni = lokal(new Date());
+  const tambahHari = n => { const d = new Date(); d.setDate(d.getDate() + n); return lokal(d); };
+  const fmtTgl = s => s ? String(s).split('-').reverse().join('/') : '-';
+  const fmtDate = d => d ? new Date(d).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
+  const kelas = s => s === 'AMAN' ? 'AMAN' : s === 'STOK MENIPIS' ? 'MENIPIS' : s === 'HAMPIR KADALUARSA' ? 'HAMPIR' : 'KADALUARSA';
+
+  let stok = [], batch = [], produk = [], buang = [];
+  const namaProduk = id => esc(produk.find(p => p.id === id)?.nama ?? '-');
+
+  async function api(url, method = 'GET', body) {
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 401) { location.href = '/login'; throw new Error('Silakan login dulu.'); }
+    const teks = await r.text();
+    let j;
+    try { j = JSON.parse(teks); } catch { throw new Error('Server tidak merespons dengan benar. Jalankan ulang server.js terbaru.'); }
+    if (!r.ok) throw new Error(j.error || 'Terjadi kesalahan');
+    return j;
+  }
+
+  async function muatSemua() {
+    [stok, batch, produk, buang] = await Promise.all([api('/api/stok'), api('/api/batch'), api('/api/produk'), api('/api/pembuangan')]);
+    gambarKartu(); gambarPerhatian(); gambarStok(); gambarBuang();
+  }
+
+  function gambarKartu() {
+    const n = s => stok.filter(r => r.status === s).length;
+    $('cTotal').textContent = stok.length;
+    $('cMenipis').textContent = n('STOK MENIPIS');
+    $('cHampir').textContent = n('HAMPIR KADALUARSA');
+    $('cKadaluarsa').textContent = n('ADA YANG KADALUARSA');
+  }
+
+  function gambarPerhatian() {
+    const batas = tambahHari(7);
+    const daftar = batch.filter(b => Number(b.sisa) > 0 && b.tanggal_kadaluarsa <= batas)
+      .sort((a, b) => a.tanggal_kadaluarsa.localeCompare(b.tanggal_kadaluarsa));
+    const lewat = daftar.filter(b => b.tanggal_kadaluarsa < hariIni);
+    $('btnSemua').disabled = lewat.length === 0;
+    $('btnSemua').textContent = lewat.length ? `Buang semua stok kadaluarsa (${lewat.length} batch)` : 'Buang semua stok kadaluarsa';
+    $('tbPerhatian').innerHTML = daftar.length ? daftar.map(b => {
+      const kad = b.tanggal_kadaluarsa < hariIni;
+      return `<tr><td><b>${namaProduk(b.id_produk)}</b></td><td>#${b.id}</td><td class="num">${b.sisa}</td><td>${fmtTgl(b.tanggal_kadaluarsa)}</td>
+        <td><span class="badge ${kad ? 'KADALUARSA' : 'HAMPIR'}">${kad ? 'Sudah kadaluarsa' : 'Segera kadaluarsa'}</span></td>
+        <td>${kad ? `<button class="danger" onclick="bukaForm(0, ${b.id})">Buang</button>` : '-'}</td></tr>`;
+    }).join('') : '<tr><td colspan="6" class="empty">Tidak ada batch yang perlu perhatian.</td></tr>';
+  }
+
+  function gambarStok() {
+    const q = $('cari').value.toLowerCase(), st = $('fStatus').value;
+    const hasil = stok.filter(r => (!q || r.nama.toLowerCase().includes(q) || r.kode_barcode.includes(q)) && (!st || r.status === st));
+    $('tbStok').innerHTML = hasil.length ? hasil.map(r => `
+      <tr><td>${esc(r.kode_barcode)}</td><td><b>${esc(r.nama)}</b></td><td>${esc(r.nama_kategori)}</td>
+      <td class="num">${r.stok_masuk}</td><td class="num">${r.stok_terjual}</td><td class="num"><b>${r.stok_sisa}</b></td>
+      <td class="num">${r.stok_kadaluarsa}</td><td>${fmtDate(r.kadaluarsa_terdekat)}</td>
+      <td><span class="badge ${kelas(r.status)}">${esc(r.status)}</span></td></tr>`).join('')
+      : '<tr><td colspan="9" class="empty">Tidak ada barang yang cocok.</td></tr>';
+  }
+
+  function gambarBuang() {
+    const total = buang.reduce((a, r) => a + Number(r.nilai), 0);
+    $('totalBuang').textContent = buang.length ? `Total nilai barang dibuang: ${rp(total)} (jumlah dikali harga beli).` : '';
+    $('tbBuang').innerHTML = buang.length ? buang.map(r => `
+      <tr><td>${fmtTgl(r.tanggal)}</td><td><b>${esc(r.produk)}</b></td><td>#${r.id_batch}</td><td class="num">${r.jumlah}</td>
+      <td>${esc(r.alasan)}</td><td class="num">${rp(r.nilai)}</td><td>${esc(r.pencatat || '-')}</td>
+      <td><button class="ghost" onclick="bukaForm(${r.id})">Ubah</button><button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
+      : '<tr><td colspan="8" class="empty">Belum ada catatan pembuangan.</td></tr>';
+  }
+
+  function bukaForm(id, batchId) {
+    const r = buang.find(x => x.id === id) || {};
+    const pilihan = batch.filter(b => Number(b.sisa) > 0 || b.id === r.id_batch);
+    const dipilih = r.id_batch || batchId;
+    const opsi = '<option value="">- pilih batch -</option>' + pilihan.map(b =>
+      `<option value="${b.id}" ${b.id === dipilih ? 'selected' : ''}>${namaProduk(b.id_produk)} | batch #${b.id} | sisa ${b.sisa} | exp ${fmtTgl(b.tanggal_kadaluarsa)}</option>`).join('');
+    const alasan = ['Kadaluarsa', 'Rusak', 'Retur supplier'].map(a =>
+      `<option ${a === (r.alasan || (batchId ? 'Kadaluarsa' : '')) ? 'selected' : ''}>${a}</option>`).join('');
+    $('box').innerHTML = `<h3>${id ? 'Ubah' : 'Catat'} Pembuangan</h3>
+      <label>Batch</label><select id="fBatch" ${id ? 'disabled' : ''}>${opsi}</select>
+      <label>Jumlah</label><input id="fJumlah" type="number" min="1" value="${r.jumlah ?? ''}">
+      <label>Alasan</label><select id="fAlasan"><option value="">- pilih alasan -</option>${alasan}</select>
+      <label>Tanggal</label><input id="fTanggal" type="date" value="${r.tanggal || hariIni}">
+      <div class="btns"><button onclick="simpan(${id || 0})">Simpan</button><button class="ghost" onclick="tutup()">Batal</button></div>`;
+    if (!id && dipilih) { const b = batch.find(x => x.id === dipilih); if (b) $('fJumlah').value = b.sisa; }
+    $('modal').classList.add('open');
+  }
+
+  async function simpan(id) {
+    const body = { jumlah: $('fJumlah').value, alasan: $('fAlasan').value, tanggal: $('fTanggal').value };
+    if (!id) body.id_batch = $('fBatch').value;
+    try {
+      if (!id && !body.id_batch) throw new Error('Pilih batch yang akan dibuang.');
+      await api('/api/pembuangan' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body);
+      tutup(); await muatSemua();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function hapus(id) {
+    if (!confirm('Hapus catatan ini? Stok batch akan kembali bertambah.')) return;
+    try { await api('/api/pembuangan/' + id, 'DELETE'); await muatSemua(); } catch (e) { alert(e.message); }
+  }
+
+  async function buangSemua() {
+    if (!confirm('Buang semua stok yang sudah kadaluarsa dan catat sebagai pembuangan?')) return;
+    try {
+      const r = await api('/api/pembuangan/buang-kadaluarsa', 'POST');
+      alert(`Tercatat ${r.batch} batch, ${r.unit} unit, nilai kerugian ${rp(r.nilai)}.`);
+      await muatSemua();
+    } catch (e) { alert(e.message); }
+  }
+
+  const tutup = () => $('modal').classList.remove('open');
+  $('modal').addEventListener('click', e => { if (e.target.id === 'modal') tutup(); });
+  $('cari').addEventListener('input', gambarStok);
+  $('fStatus').addEventListener('input', gambarStok);
+
+  async function keluar() {
+    await fetch('/api/logout', { method: 'POST' });
+    location.href = '/login';
+  }
+
+  (async () => {
+    try { const me = await api('/api/saya'); $('nama').textContent = `Masuk sebagai ${me.nama} (${me.peran})`; } catch {}
+    try { await muatSemua(); } catch (e) { $('tbPerhatian').innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`; }
+  })();
+</script>
+</body>
+</html>

@@ -53,6 +53,7 @@
     <div id="tabs"></div>
     <div class="head">
       <h2 id="judul"></h2>
+      <span id="extraHead" style="display:flex;gap:8px;flex-wrap:wrap"></span>
       <button id="btnTambah" onclick="bukaForm()">+ Tambah</button>
     </div>
     <div class="scroll"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
@@ -68,10 +69,11 @@
   const rp = n => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(n));
   const fmtTgl = s => s ? String(s).split('-').reverse().join('/') : '-';
   const waktu = d => new Date(d).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+  const waktuDetik = d => new Date(d).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'medium' });
   const hariIni = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
 
   // Kolom: [nama kolom, label, tipe, sumber]. Tipe: text, number, uang, date, select, sandi (hanya di formulir),
-  // baca / uangbaca / waktu (hanya tampil)
+  // baca / uangbaca / waktu / waktudetik (hanya tampil)
   const LBL = { kategori: 'nama_kategori', supplier: 'nama', produk: 'nama', peran: 'nama_peran', metode: 'nama_metode', pelanggan: 'nama' };
   const master = (k, judul, kolom, catatan) => ({ judul, api: '/api/master/' + k, kolom, catatan });
   const TAB = {
@@ -97,6 +99,12 @@
       ['username', 'Username', 'text'], ['nama_lengkap', 'Nama lengkap', 'text'],
       ['id_peran', 'Peran', 'select', 'peran'], ['password', 'Password', 'sandi']],
       catatan: 'Password disimpan dalam bentuk hash dan tidak bisa dilihat. Saat mengubah, kosongkan password kalau tidak ingin menggantinya. Akun sendiri tidak bisa dihapus atau diganti perannya, dan akun yang sudah punya transaksi tidak bisa dihapus.' },
+    log: { judul: 'Log Aktivitas', api: '/api/log', tanpaTambah: true, tanpaUbah: true,
+      konfirmasiHapus: 'Hapus catatan log ini?',
+      headHtml: `<input id="cariLog" type="search" placeholder="Cari pengguna atau aksi..." oninput="gambar()" style="width:240px">
+        <button class="ghost" onclick="bersihkanLog()">Hapus log lama</button>`,
+      kolom: [['waktu', 'Waktu', 'waktudetik'], ['pengguna', 'Pengguna', 'baca'], ['peran', 'Peran', 'baca'], ['aksi', 'Aksi', 'baca']],
+      catatan: 'Dicatat otomatis setiap ada login, logout, dan perubahan data. Menampilkan 500 aktivitas terbaru. Log sengaja tidak bisa diubah, hanya bisa dihapus Owner.' },
     kategori:  master('kategori', 'Kategori', [['nama_kategori', 'Nama kategori', 'text']]),
     supplier:  master('supplier', 'Supplier', [['nama', 'Nama', 'text'], ['kontak', 'Kontak', 'text'], ['alamat', 'Alamat', 'text']]),
     metode:    master('metode', 'Metode Bayar', [['nama_metode', 'Nama metode', 'text']]),
@@ -130,6 +138,7 @@
     if (tipe === 'select') return namaDari(src, v);
     if (tipe === 'uang' || tipe === 'uangbaca') return rp(v);
     if (tipe === 'waktu') return esc(waktu(v));
+    if (tipe === 'waktudetik') return esc(waktuDetik(v));
     if (tipe === 'baca') return v == null ? '-' : esc(v);
     if (tipe === 'date') {
       const lewat = k === 'tanggal_kadaluarsa' && v < hariIni && Number(r.sisa) > 0;
@@ -148,18 +157,29 @@
   const EDIT = ['text', 'number', 'uang', 'date', 'select', 'sandi'];
   const bisaDiubah = t => t.kolom.filter(c => EDIT.includes(c[2]));
 
-  async function muat() {
+  function gambar() {
     const t = TAB[tab], kol = tampil(t);
+    const q = ($('cariLog')?.value || '').toLowerCase();
+    const baris = q ? data.filter(r => kol.some(c => String(sel(c, r)).toLowerCase().includes(q))) : data;
+    $('thead').innerHTML = '<tr><th>ID</th>' + kol.map(c => `<th>${c[1]}</th>`).join('') + '<th>Aksi</th></tr>';
+    $('tbody').innerHTML = baris.length ? baris.map(r => `
+      <tr><td>${r.id}</td>${kol.map(c => `<td>${sel(c, r)}</td>`).join('')}
+      <td>${t.tanpaUbah ? '' : `<button class="ghost" onclick="bukaForm(${r.id})">Ubah</button>`}${t.aksiExtra ? t.aksiExtra(r.id) : ''}<button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
+      : `<tr><td colspan="${kol.length + 2}" class="empty">${data.length ? 'Tidak ada yang cocok.' : 'Belum ada data.'}</td></tr>`;
+  }
+
+  async function muat() {
+    const t = TAB[tab];
     $('judul').textContent = t.judul;
     $('catatan').textContent = t.catatan || '';
     $('btnTambah').style.display = t.tanpaTambah ? 'none' : '';
+    if (!$('extraHead').dataset.tab || $('extraHead').dataset.tab !== tab) {
+      $('extraHead').innerHTML = t.headHtml || '';
+      $('extraHead').dataset.tab = tab;
+    }
     try {
       data = await api(t.api);
-      $('thead').innerHTML = '<tr><th>ID</th>' + kol.map(c => `<th>${c[1]}</th>`).join('') + '<th>Aksi</th></tr>';
-      $('tbody').innerHTML = data.length ? data.map(r => `
-        <tr><td>${r.id}</td>${kol.map(c => `<td>${sel(c, r)}</td>`).join('')}
-        <td><button class="ghost" onclick="bukaForm(${r.id})">Ubah</button>${t.aksiExtra ? t.aksiExtra(r.id) : ''}<button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
-        : `<tr><td colspan="${kol.length + 2}" class="empty">Belum ada data.</td></tr>`;
+      gambar();
     } catch (e) {
       $('tbody').innerHTML = `<tr><td colspan="12" class="empty">${esc(e.message)}</td></tr>`;
     }
@@ -199,6 +219,16 @@
   async function hapus(id) {
     if (!confirm(TAB[tab].konfirmasiHapus || 'Hapus data ini?')) return;
     try { await api(TAB[tab].api + '/' + id, 'DELETE'); await muatLists(); await muat(); } catch (e) { alert(e.message); }
+  }
+
+  async function bersihkanLog() {
+    const hari = prompt('Hapus log yang lebih lama dari berapa hari?', '30');
+    if (hari === null) return;
+    try {
+      const r = await api('/api/log', 'DELETE', { hari });
+      alert(`${r.dihapus} log dihapus.`);
+      await muat();
+    } catch (e) { alert(e.message); }
   }
 
   // Retur: pilih barang di satu transaksi dan jumlah yang dikembalikan pelanggan

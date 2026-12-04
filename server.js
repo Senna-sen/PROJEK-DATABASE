@@ -74,7 +74,34 @@ const aturan = [
   ['POST',   /^\/pengguna$/,                        ['Owner']],
   ['PUT',    /^\/pengguna\/\d+$/,                   ['Owner']],
   ['DELETE', /^\/pengguna\/\d+$/,                   ['Owner']],
+  ['GET',    /^\/log$/,                            ['Owner']],
+  ['DELETE', /^\/log$/,                            ['Owner']],
+  ['DELETE', /^\/log\/\d+$/,                       ['Owner']],
 ];
+
+// ===== FASE 5: LOG AKTIVITAS =====
+// Setiap permintaan yang mengubah data dan berhasil dicatat otomatis di satu tempat ini.
+// Kegagalan mencatat log tidak pernah menggagalkan aksi aslinya.
+const catat = (idPengguna, aksi) =>
+  pool.query('INSERT INTO log_aktivitas (id_pengguna, aksi) VALUES ($1, $2)', [idPengguna, String(aksi).slice(0, 100)])
+    .catch(err => console.error('Gagal mencatat log:', err.message));
+
+const NAMA_DATA = {
+  produk: 'produk', batch: 'batch stok', pembuangan: 'catatan pembuangan', transaksi: 'transaksi',
+  pengguna: 'pengguna', log: 'log', kategori: 'kategori', supplier: 'supplier',
+  metode: 'metode bayar', pelanggan: 'pelanggan', peran: 'peran',
+};
+const aksiLog = (metode, jalur, isi) => {
+  const [a, b, c] = jalur.split('/').filter(Boolean);
+  if (a === 'pembuangan' && b === 'buang-kadaluarsa') return `Buang semua stok kadaluarsa (${isi?.batch ?? 0} batch, ${isi?.unit ?? 0} unit)`;
+  if (a === 'transaksi' && c === 'retur') return `Retur transaksi #${b} (nilai ${isi?.nilai ?? 0})`;
+  if (a === 'transaksi' && metode === 'POST') return `Buat transaksi #${isi?.id ?? ''}`;
+  if (a === 'log' && !b) return `Hapus ${isi?.dihapus ?? 0} log lama`;
+  const jenis = a === 'master' ? b : a;
+  const id = (a === 'master' ? c : b) ?? isi?.id;
+  const kata = { POST: 'Tambah', PUT: 'Ubah', DELETE: 'Hapus' }[metode] || metode;
+  return `${kata} ${NAMA_DATA[jenis] || jenis}${id ? ' #' + id : ''}`;
+};
 
 app.use('/api', (req, res, next) => {
   if (['/login', '/logout', '/saya'].includes(req.path)) return next();
@@ -83,6 +110,13 @@ app.use('/api', (req, res, next) => {
   const cocok = aturan.find(([metode, pola]) => metode === req.method && pola.test(req.path));
   if (!cocok || !cocok[2].includes(user.peran)) {
     return res.status(403).json({ error: `Akses ditolak untuk peran ${user.peran}.` });
+  }
+  if (req.method !== 'GET') {
+    const kirim = res.json.bind(res);
+    const jalur = req.path; // diambil sekarang, karena setelah respons selesai Express sudah mengembalikan alamat penuhnya
+    let isi;
+    res.json = (b) => { isi = b; return kirim(b); };
+    res.on('finish', () => { if (res.statusCode < 400) catat(user.id, aksiLog(req.method, jalur, isi)); });
   }
   next();
 });
@@ -143,10 +177,12 @@ app.post('/api/login', api(async (req) => {
   const cocok = u && await bcrypt.compare(password || '', u.password_hash);
   if (!cocok) throw httpErr(401, 'Username atau password salah.');
   req.session.user = { id: u.id, username: u.username, nama: u.nama_lengkap, peran: u.nama_peran };
+  catat(u.id, 'Login');
   return { peran: u.nama_peran, tujuan: tujuan[u.nama_peran] };
 }));
 
 app.post('/api/logout', (req, res) => {
+  if (req.session.user) catat(req.session.user.id, 'Logout');
   req.session.destroy(() => res.json({ ok: true }));
 });
 
@@ -608,11 +644,36 @@ app.delete('/api/pengguna/:id', api(async (req) => {
     if (!r.rows[0]) throw httpErr(404, 'Pengguna tidak ditemukan.');
   } catch (err) {
     if (err.code === '23503') {
-      throw httpErr(400, 'Akun ini sudah punya transaksi atau catatan pembuangan, jadi tidak bisa dihapus. Ubah perannya atau ganti passwordnya saja.');
+      throw httpErr(400, 'Akun ini sudah punya transaksi, catatan pembuangan, atau log aktivitas, jadi tidak bisa dihapus agar riwayatnya tetap utuh. Ubah perannya atau ganti passwordnya saja.');
     }
     throw err;
   }
   return { ok: true };
+}));
+
+// ===== FASE 5: TAMPILKAN DAN BERSIHKAN LOG (Owner) =====
+// Log dibuat otomatis oleh sistem dan sengaja tidak bisa diubah, supaya riwayat tetap dapat dipercaya.
+app.get('/api/log', api(async () => (await pool.query(`
+  SELECT l.id, l.id_pengguna, l.aksi, l.waktu,
+         u.nama_lengkap AS pengguna, p.nama_peran AS peran
+  FROM log_aktivitas l
+  LEFT JOIN pengguna u ON u.id = l.id_pengguna
+  LEFT JOIN peran p ON p.id = u.id_peran
+  ORDER BY l.waktu DESC, l.id DESC
+  LIMIT 500`)).rows));
+
+app.delete('/api/log/:id', api(async (req) => {
+  const r = await pool.query('DELETE FROM log_aktivitas WHERE id = $1 RETURNING id', [req.params.id]);
+  if (!r.rows[0]) throw httpErr(404, 'Log tidak ditemukan.');
+  return { ok: true };
+}));
+
+// Hapus log yang lebih lama dari sekian hari
+app.delete('/api/log', api(async (req) => {
+  const hari = parseInt(req.body.hari, 10);
+  if (!(hari >= 1)) throw httpErr(400, 'Isi jumlah hari minimal 1.');
+  const r = await pool.query("DELETE FROM log_aktivitas WHERE waktu < now() - make_interval(days => $1)", [hari]);
+  return { ok: true, dihapus: r.rowCount };
 }));
 
 // Halaman lama (produk, barang masuk, transaksi), sementara sampai Fase 2 selesai

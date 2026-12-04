@@ -68,6 +68,12 @@ const aturan = [
   ['GET',    /^\/transaksi(\/\d+)?$/,               ['Owner', 'Kasir']],
   ['POST',   /^\/transaksi$/,                       ['Kasir']],
   ['DELETE', /^\/transaksi\/\d+$/,                  ['Owner']],
+  ['PUT',    /^\/transaksi\/\d+$/,                  ['Owner']],
+  ['POST',   /^\/transaksi\/\d+\/retur$/,           ['Owner']],
+  ['GET',    /^\/pengguna$/,                        ['Owner']],
+  ['POST',   /^\/pengguna$/,                        ['Owner']],
+  ['PUT',    /^\/pengguna\/\d+$/,                   ['Owner']],
+  ['DELETE', /^\/pengguna\/\d+$/,                   ['Owner']],
 ];
 
 app.use('/api', (req, res, next) => {
@@ -160,9 +166,11 @@ app.get('/api/stok', api(async () => {
 app.get('/api/transaksi', api(async (req) => {
   const u = req.session.user;
   const r = await pool.query(`
-    SELECT t.id, t.tanggal, t.total, t.bayar,
+    SELECT t.id, t.tanggal, t.total, t.bayar, t.id_pengguna, t.id_metode, t.id_pelanggan,
+           u.nama_lengkap AS nama_kasir,
            (SELECT COUNT(*) FROM detail_transaksi d WHERE d.id_transaksi = t.id) AS jumlah_item
     FROM transaksi t
+    LEFT JOIN pengguna u ON u.id = t.id_pengguna
     WHERE ($1::int IS NULL OR t.id_pengguna = $1)
     ORDER BY t.id DESC`, [u.peran === 'Kasir' ? u.id : null]);
   return r.rows;
@@ -182,7 +190,7 @@ app.get('/api/transaksi/:id', api(async (req) => {
     throw httpErr(403, 'Struk ini bukan milik Anda.');
   }
   const items = await pool.query(`
-    SELECT p.nama, d.jumlah, d.harga_satuan, d.jumlah * d.harga_satuan AS subtotal
+    SELECT d.id AS id_detail, p.nama, d.jumlah, d.harga_satuan, d.jumlah * d.harga_satuan AS subtotal
     FROM detail_transaksi d
     JOIN batch_stok b ON b.id = d.id_batch
     JOIN produk p ON p.id = b.id_produk
@@ -473,6 +481,137 @@ app.delete('/api/master/:nama/:id', api(async (req) => {
   const c = ambilConfig(req);
   await jagaPeranBawaan(req);
   await pool.query(`DELETE FROM ${c.tabel} WHERE id = $1`, [req.params.id]);
+  return { ok: true };
+}));
+
+// ===== FASE 4: UBAH TRANSAKSI dan RETUR (Owner) =====
+// Ubah data pembayaran. Item dan total tidak diubah di sini, itu urusan retur.
+app.put('/api/transaksi/:id', api(async (req) => {
+  const { id_metode, id_pelanggan, bayar } = req.body;
+  if (!id_metode) throw httpErr(400, 'Pilih metode pembayaran.');
+  const t = (await pool.query('SELECT total FROM transaksi WHERE id = $1', [req.params.id])).rows[0];
+  if (!t) throw httpErr(404, 'Transaksi tidak ditemukan.');
+  const m = (await pool.query('SELECT nama_metode FROM metode_pembayaran WHERE id = $1', [id_metode])).rows[0];
+  if (!m) throw httpErr(400, 'Metode pembayaran tidak ditemukan.');
+
+  // Non-tunai selalu dibayar pas, sama seperti di halaman kasir
+  const uang = m.nama_metode === 'Tunai' ? Number(bayar) : Number(t.total);
+  if (!(uang >= Number(t.total))) throw httpErr(400, 'Uang bayar kurang dari total.');
+
+  const r = await pool.query(
+    `UPDATE transaksi SET id_metode = $1, id_pelanggan = $2, bayar = $3
+     WHERE id = $4 AND total <= $3 RETURNING id`,
+    [id_metode, id_pelanggan || null, uang, req.params.id]);
+  if (!r.rows[0]) throw httpErr(400, 'Uang bayar kurang dari total.');
+  return r.rows[0];
+}));
+
+// Retur: sebagian atau seluruh jumlah satu baris barang dikembalikan pelanggan.
+// Stok kembali otomatis (sisa batch dihitung dari data), total dan uang bayar
+// berkurang sebesar nilai retur, sehingga kembalian transaksi tetap sama.
+app.post('/api/transaksi/:id/retur', api(async (req) => {
+  const idDetail = parseInt(req.body.id_detail, 10);
+  const jumlah = parseInt(req.body.jumlah, 10);
+  if (!(idDetail > 0)) throw httpErr(400, 'Pilih barang yang diretur.');
+  if (!(jumlah > 0)) throw httpErr(400, 'Jumlah retur harus lebih dari 0.');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const t = (await client.query('SELECT id FROM transaksi WHERE id = $1 FOR UPDATE', [req.params.id])).rows[0];
+    if (!t) throw httpErr(404, 'Transaksi tidak ditemukan.');
+    const d = (await client.query(
+      'SELECT jumlah, harga_satuan FROM detail_transaksi WHERE id = $1 AND id_transaksi = $2',
+      [idDetail, req.params.id])).rows[0];
+    if (!d) throw httpErr(404, 'Barang itu tidak ada di transaksi ini.');
+    if (jumlah > d.jumlah) throw httpErr(400, `Jumlah retur melebihi jumlah yang dibeli (${d.jumlah}).`);
+
+    if (jumlah === d.jumlah) await client.query('DELETE FROM detail_transaksi WHERE id = $1', [idDetail]);
+    else await client.query('UPDATE detail_transaksi SET jumlah = jumlah - $1 WHERE id = $2', [jumlah, idDetail]);
+
+    const nilai = jumlah * Number(d.harga_satuan);
+    await client.query('UPDATE transaksi SET total = total - $1::numeric, bayar = bayar - $1::numeric WHERE id = $2', [nilai, req.params.id]);
+    await client.query('COMMIT');
+    return { ok: true, nilai };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
+// ===== FASE 4: KELOLA AKUN (Owner) =====
+// Hash password tidak pernah dikirim ke browser.
+const cekPengguna = (b, baru) => {
+  const nama = String(b.nama_lengkap ?? '').trim();
+  if (!nama) throw httpErr(400, 'Nama lengkap wajib diisi.');
+  if (!(Number(b.id_peran) > 0)) throw httpErr(400, 'Pilih peran.');
+  const sandi = String(b.password ?? '');
+  if ((baru || sandi) && sandi.length < 6) throw httpErr(400, 'Password minimal 6 karakter.');
+  return { nama, id_peran: Number(b.id_peran), sandi };
+};
+const cariPeran = async (id) => (await pool.query('SELECT nama_peran FROM peran WHERE id = $1', [id])).rows[0];
+
+app.get('/api/pengguna', api(async () =>
+  (await pool.query('SELECT id, username, nama_lengkap, id_peran FROM pengguna ORDER BY id')).rows));
+
+app.post('/api/pengguna', api(async (req) => {
+  const username = String(req.body.username ?? '').trim();
+  if (!/^[A-Za-z0-9_.-]{3,30}$/.test(username)) {
+    throw httpErr(400, 'Username 3-30 karakter: huruf, angka, titik, garis bawah, atau strip.');
+  }
+  const d = cekPengguna(req.body, true);
+  if (!(await cariPeran(d.id_peran))) throw httpErr(400, 'Peran tidak ditemukan.');
+  const hash = await bcrypt.hash(d.sandi, 10);
+  try {
+    const r = await pool.query(
+      `INSERT INTO pengguna (username, password_hash, nama_lengkap, id_peran)
+       VALUES ($1, $2, $3, $4) RETURNING id, username, nama_lengkap, id_peran`,
+      [username, hash, d.nama, d.id_peran]);
+    return r.rows[0];
+  } catch (err) {
+    if (err.code === '23505') throw httpErr(400, `Username "${username}" sudah dipakai.`);
+    throw err;
+  }
+}));
+
+app.put('/api/pengguna/:id', api(async (req) => {
+  const d = cekPengguna(req.body, false);
+  const lama = (await pool.query(
+    'SELECT p.nama_peran FROM pengguna u JOIN peran p ON p.id = u.id_peran WHERE u.id = $1',
+    [req.params.id])).rows[0];
+  if (!lama) throw httpErr(404, 'Pengguna tidak ditemukan.');
+  const baru = await cariPeran(d.id_peran);
+  if (!baru) throw httpErr(400, 'Peran tidak ditemukan.');
+
+  const saya = Number(req.params.id) === req.session.user.id;
+  // Owner tidak boleh menurunkan perannya sendiri, supaya sistem selalu punya Owner
+  if (saya && baru.nama_peran !== lama.nama_peran) {
+    throw httpErr(400, 'Anda tidak bisa mengubah peran akun Anda sendiri.');
+  }
+  const hash = d.sandi ? await bcrypt.hash(d.sandi, 10) : null;
+  const r = await pool.query(
+    `UPDATE pengguna SET nama_lengkap = $1, id_peran = $2, password_hash = COALESCE($3, password_hash)
+     WHERE id = $4 RETURNING id`,
+    [d.nama, d.id_peran, hash, req.params.id]);
+  if (saya) req.session.user.nama = d.nama;
+  return r.rows[0];
+}));
+
+app.delete('/api/pengguna/:id', api(async (req) => {
+  if (Number(req.params.id) === req.session.user.id) {
+    throw httpErr(400, 'Anda tidak bisa menghapus akun yang sedang dipakai.');
+  }
+  try {
+    const r = await pool.query('DELETE FROM pengguna WHERE id = $1 RETURNING id', [req.params.id]);
+    if (!r.rows[0]) throw httpErr(404, 'Pengguna tidak ditemukan.');
+  } catch (err) {
+    if (err.code === '23503') {
+      throw httpErr(400, 'Akun ini sudah punya transaksi atau catatan pembuangan, jadi tidak bisa dihapus. Ubah perannya atau ganti passwordnya saja.');
+    }
+    throw err;
+  }
   return { ok: true };
 }));
 

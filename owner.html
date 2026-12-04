@@ -36,6 +36,9 @@
   .box { background: #fff; padding: 22px; border-radius: 10px; width: 100%; max-width: 420px; max-height: 90vh; overflow: auto; }
   .box h3 { margin-top: 0; }
   .btns { display: flex; gap: 8px; margin-top: 16px; }
+  .box.lebar { max-width: 700px; }
+  .box table { margin-top: 10px; }
+  input.kecil { width: 90px; padding: 5px 8px; }
 </style>
 </head>
 <body>
@@ -50,7 +53,7 @@
     <div id="tabs"></div>
     <div class="head">
       <h2 id="judul"></h2>
-      <button onclick="bukaForm()">+ Tambah</button>
+      <button id="btnTambah" onclick="bukaForm()">+ Tambah</button>
     </div>
     <div class="scroll"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
     <div class="note" id="catatan"></div>
@@ -64,10 +67,12 @@
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const rp = n => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(n));
   const fmtTgl = s => s ? String(s).split('-').reverse().join('/') : '-';
+  const waktu = d => new Date(d).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
   const hariIni = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
 
-  // Kolom: [nama kolom, label, tipe, sumber]. Tipe: text, number, uang, date, select, baca (hanya tampil)
-  const LBL = { kategori: 'nama_kategori', supplier: 'nama', produk: 'nama' };
+  // Kolom: [nama kolom, label, tipe, sumber]. Tipe: text, number, uang, date, select, sandi (hanya di formulir),
+  // baca / uangbaca / waktu (hanya tampil)
+  const LBL = { kategori: 'nama_kategori', supplier: 'nama', produk: 'nama', peran: 'nama_peran', metode: 'nama_metode', pelanggan: 'nama' };
   const master = (k, judul, kolom, catatan) => ({ judul, api: '/api/master/' + k, kolom, catatan });
   const TAB = {
     produk: { judul: 'Produk', api: '/api/produk', kolom: [
@@ -80,6 +85,18 @@
       ['jumlah_masuk', 'Jumlah masuk', 'number'], ['terjual', 'Terjual', 'baca'], ['sisa', 'Sisa', 'baca'],
       ['tanggal_masuk', 'Tanggal masuk', 'date'], ['tanggal_kadaluarsa', 'Kadaluarsa', 'date']],
       catatan: 'Tombol + Tambah di sini sama dengan barang masuk. Jumlah masuk tidak boleh lebih kecil dari yang sudah terjual atau dibuang, dan batch yang sudah terjual tidak bisa dihapus.' },
+    transaksi: { judul: 'Transaksi', api: '/api/transaksi', tanpaTambah: true,
+      konfirmasiHapus: 'Hapus transaksi ini? Semua itemnya ikut terhapus dan stok kembali bertambah.',
+      aksiExtra: id => `<button class="ghost" onclick="bukaRetur(${id})">Retur</button>`,
+      kolom: [
+      ['tanggal', 'Waktu', 'waktu'], ['nama_kasir', 'Kasir', 'baca'],
+      ['id_pelanggan', 'Pelanggan', 'select', 'pelanggan'], ['id_metode', 'Metode', 'select', 'metode'],
+      ['jumlah_item', 'Item', 'baca'], ['total', 'Total', 'uangbaca'], ['bayar', 'Bayar', 'uang']],
+      catatan: 'Ubah memperbarui pelanggan, metode, dan uang bayar (metode non-tunai selalu dibayar pas). Retur mengembalikan barang ke stok dan mengurangi total. Transaksi baru dibuat oleh Kasir.' },
+    pengguna: { judul: 'Pengguna', api: '/api/pengguna', kunci: ['username'], kolom: [
+      ['username', 'Username', 'text'], ['nama_lengkap', 'Nama lengkap', 'text'],
+      ['id_peran', 'Peran', 'select', 'peran'], ['password', 'Password', 'sandi']],
+      catatan: 'Password disimpan dalam bentuk hash dan tidak bisa dilihat. Saat mengubah, kosongkan password kalau tidak ingin menggantinya. Akun sendiri tidak bisa dihapus atau diganti perannya, dan akun yang sudah punya transaksi tidak bisa dihapus.' },
     kategori:  master('kategori', 'Kategori', [['nama_kategori', 'Nama kategori', 'text']]),
     supplier:  master('supplier', 'Supplier', [['nama', 'Nama', 'text'], ['kontak', 'Kontak', 'text'], ['alamat', 'Alamat', 'text']]),
     metode:    master('metode', 'Metode Bayar', [['nama_metode', 'Nama metode', 'text']]),
@@ -100,8 +117,10 @@
   }
 
   async function muatLists() {
-    const [kategori, supplier, produk] = await Promise.all([api('/api/kategori'), api('/api/supplier'), api('/api/produk')]);
-    lists = { kategori, supplier, produk };
+    const [kategori, supplier, produk, peran, metode, pelanggan] = await Promise.all([
+      api('/api/kategori'), api('/api/supplier'), api('/api/produk'),
+      api('/api/master/peran'), api('/api/metode'), api('/api/pelanggan')]);
+    lists = { kategori, supplier, produk, peran, metode, pelanggan };
   }
 
   const namaDari = (src, id) => esc(lists[src]?.find(x => x.id === Number(id))?.[LBL[src]] ?? '-');
@@ -109,7 +128,9 @@
   function sel(c, r) {
     const [k, , tipe, src] = c, v = r[k];
     if (tipe === 'select') return namaDari(src, v);
-    if (tipe === 'uang') return rp(v);
+    if (tipe === 'uang' || tipe === 'uangbaca') return rp(v);
+    if (tipe === 'waktu') return esc(waktu(v));
+    if (tipe === 'baca') return v == null ? '-' : esc(v);
     if (tipe === 'date') {
       const lewat = k === 'tanggal_kadaluarsa' && v < hariIni && Number(r.sisa) > 0;
       return fmtTgl(v) + (lewat ? '<span class="badge">kadaluarsa</span>' : '');
@@ -123,17 +144,22 @@
   }
   async function pilih(k) { tab = k; gambarTab(); await muat(); }
 
+  const tampil = t => t.kolom.filter(c => c[2] !== 'sandi');
+  const EDIT = ['text', 'number', 'uang', 'date', 'select', 'sandi'];
+  const bisaDiubah = t => t.kolom.filter(c => EDIT.includes(c[2]));
+
   async function muat() {
-    const t = TAB[tab];
+    const t = TAB[tab], kol = tampil(t);
     $('judul').textContent = t.judul;
     $('catatan').textContent = t.catatan || '';
+    $('btnTambah').style.display = t.tanpaTambah ? 'none' : '';
     try {
       data = await api(t.api);
-      $('thead').innerHTML = '<tr><th>ID</th>' + t.kolom.map(c => `<th>${c[1]}</th>`).join('') + '<th>Aksi</th></tr>';
+      $('thead').innerHTML = '<tr><th>ID</th>' + kol.map(c => `<th>${c[1]}</th>`).join('') + '<th>Aksi</th></tr>';
       $('tbody').innerHTML = data.length ? data.map(r => `
-        <tr><td>${r.id}</td>${t.kolom.map(c => `<td>${sel(c, r)}</td>`).join('')}
-        <td><button class="ghost" onclick="bukaForm(${r.id})">Ubah</button><button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
-        : `<tr><td colspan="${t.kolom.length + 2}" class="empty">Belum ada data.</td></tr>`;
+        <tr><td>${r.id}</td>${kol.map(c => `<td>${sel(c, r)}</td>`).join('')}
+        <td><button class="ghost" onclick="bukaForm(${r.id})">Ubah</button>${t.aksiExtra ? t.aksiExtra(r.id) : ''}<button class="danger" onclick="hapus(${r.id})">Hapus</button></td></tr>`).join('')
+        : `<tr><td colspan="${kol.length + 2}" class="empty">Belum ada data.</td></tr>`;
     } catch (e) {
       $('tbody').innerHTML = `<tr><td colspan="12" class="empty">${esc(e.message)}</td></tr>`;
     }
@@ -141,7 +167,7 @@
 
   function bukaForm(id) {
     const t = TAB[tab], r = data.find(x => x.id === id) || {};
-    const isi = t.kolom.filter(c => c[2] !== 'baca').map(([k, l, tipe, src]) => {
+    const isi = bisaDiubah(t).map(([k, l, tipe, src]) => {
       const v = r[k] ?? '';
       const mati = id && (t.kunci || []).includes(k) ? 'disabled' : '';
       if (tipe === 'select') {
@@ -149,10 +175,14 @@
           `<option value="${o.id}" ${String(o.id) === String(v) ? 'selected' : ''}>${esc(o[LBL[src]])}</option>`).join('');
         return `<label>${l}</label><select id="f_${k}" ${mati}>${opsi}</select>`;
       }
+      if (tipe === 'sandi') {
+        return `<label>${l}${id ? ' (kosongkan jika tidak diubah)' : ''}</label><input id="f_${k}" type="password" autocomplete="new-password">`;
+      }
       const jenis = tipe === 'uang' || tipe === 'number' ? 'number' : tipe === 'date' ? 'date' : 'text';
       const nilai = tipe === 'uang' && v !== '' ? Number(v) : v;
       return `<label>${l}</label><input id="f_${k}" type="${jenis}" value="${esc(nilai)}" ${mati}>`;
     }).join('');
+    $('box').classList.remove('lebar');
     $('box').innerHTML = `<h3>${id ? 'Ubah' : 'Tambah'} ${t.judul}</h3>${isi}
       <div class="btns"><button onclick="simpan(${id || 0})">Simpan</button><button class="ghost" onclick="tutup()">Batal</button></div>`;
     $('modal').classList.add('open');
@@ -160,17 +190,46 @@
 
   async function simpan(id) {
     const t = TAB[tab], body = {};
-    t.kolom.filter(c => c[2] !== 'baca').forEach(c => { const el = $('f_' + c[0]); if (!el.disabled) body[c[0]] = el.value; });
+    bisaDiubah(t).forEach(c => { const el = $('f_' + c[0]); if (!el.disabled) body[c[0]] = el.value; });
     try {
       await api(t.api + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body);
       tutup(); await muatLists(); await muat();
     } catch (e) { alert(e.message); }
   }
   async function hapus(id) {
-    if (!confirm('Hapus data ini?')) return;
+    if (!confirm(TAB[tab].konfirmasiHapus || 'Hapus data ini?')) return;
     try { await api(TAB[tab].api + '/' + id, 'DELETE'); await muatLists(); await muat(); } catch (e) { alert(e.message); }
   }
-  const tutup = () => $('modal').classList.remove('open');
+
+  // Retur: pilih barang di satu transaksi dan jumlah yang dikembalikan pelanggan
+  async function bukaRetur(id) {
+    try {
+      const { transaksi: t, items } = await api('/api/transaksi/' + id);
+      const baris = items.length ? items.map(i => `
+        <tr><td>${esc(i.nama)}</td><td>${i.jumlah}</td><td>${rp(i.harga_satuan)}</td>
+        <td><input class="kecil" id="r_${i.id_detail}" type="number" min="1" max="${i.jumlah}" value="${i.jumlah}"></td>
+        <td><button class="danger" onclick="prosesRetur(${t.id}, ${i.id_detail})">Retur</button></td></tr>`).join('')
+        : '<tr><td colspan="5" class="empty">Semua barang di transaksi ini sudah diretur.</td></tr>';
+      $('box').classList.add('lebar');
+      $('box').innerHTML = `<h3>Retur Transaksi #${t.id}</h3>
+        <div class="note" style="margin-top:0">${esc(waktu(t.tanggal))} | Kasir: ${esc(t.nama_kasir || '-')} | Pelanggan: ${esc(t.nama_pelanggan || 'Umum')}<br>Total: ${rp(t.total)} | Bayar: ${rp(t.bayar)}</div>
+        <div class="scroll"><table><thead><tr><th>Barang</th><th>Dibeli</th><th>Harga</th><th>Jumlah retur</th><th></th></tr></thead><tbody>${baris}</tbody></table></div>
+        <div class="note">Barang kembali ke batch asalnya. Total dan uang bayar berkurang sebesar nilai retur, jadi kembalian transaksi tidak berubah.</div>
+        <div class="btns"><button class="ghost" onclick="tutup()">Tutup</button></div>`;
+      $('modal').classList.add('open');
+    } catch (e) { alert(e.message); }
+  }
+  async function prosesRetur(idTransaksi, idDetail) {
+    const jumlah = $('r_' + idDetail).value;
+    if (!confirm(`Retur ${jumlah} unit barang ini? Stok akan kembali bertambah.`)) return;
+    try {
+      const r = await api(`/api/transaksi/${idTransaksi}/retur`, 'POST', { id_detail: idDetail, jumlah });
+      await muat();
+      await bukaRetur(idTransaksi);
+      alert(`Retur berhasil. Nilai retur: ${rp(r.nilai)}.`);
+    } catch (e) { alert(e.message); }
+  }
+  const tutup = () => { $('modal').classList.remove('open'); $('box').classList.remove('lebar'); };
   $('modal').addEventListener('click', e => { if (e.target.id === 'modal') tutup(); });
 
   async function keluar() {
